@@ -217,7 +217,9 @@ private:
   void render();
   void paceFrame();
   void renderSettingsShell(int activeSection, bool sectionListFocused);
-  void renderFooterHints(const std::vector<std::pair<std::string, std::string>> &hints, const std::string &leftNote = "");
+  // footerY < 0 uses the settings footer position.
+  void renderFooterHints(const std::vector<std::pair<std::string, std::string>> &hints, const std::string &leftNote = "", int footerY = -1);
+  bool epgProgressForChannel(const Channel &channel, float &progress) const;
   void openSettingsScreen(int section = 0, bool focusOptions = false);
   std::vector<int> settingsSectionOptions(int section) const;
   void startNativePlayback(const Channel &channel);

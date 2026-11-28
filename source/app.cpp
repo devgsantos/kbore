@@ -197,6 +197,68 @@ const Color kSetRow = rgb(14, 24, 48);
 const Color kSetRowFocus = rgb(16, 40, 74);
 const Color kSetSelected = rgb(15, 42, 77);
 const Color kSetSelectedBorder = rgb(30, 95, 148);
+// ---- Dashboard layout (shared by rendering and touch) ---------------------------------------
+constexpr int kDashBodyY = 84;
+constexpr int kDashBodyH = 476;
+constexpr int kDashRailX = 40;
+constexpr int kDashRailW = 228;
+constexpr int kDashCatX = 284;
+constexpr int kDashCatW = 292;
+constexpr int kDashChanX = 592;
+constexpr int kDashChanW = 648;
+constexpr int kDashRailRowsY = kDashBodyY + 12;
+constexpr int kDashRailRowH = 56;
+constexpr int kDashRailRowPitch = 62;
+constexpr int kDashTypeRows = 7;
+constexpr int kDashRowsY = kDashBodyY + 56;
+constexpr int kDashCatRowH = 42;
+constexpr int kDashCatRowPitch = 48;
+constexpr int kDashCatRows = 8;
+constexpr int kDashChanRowH = 62;
+constexpr int kDashChanRowPitch = 68;
+constexpr int kDashListRows = 6;
+constexpr int kDashGridColumns = 2;
+constexpr int kDashGridRows = 3;
+constexpr int kDashGridGap = 12;
+constexpr int kDashGridCardW = (kDashChanW - 28 - kDashGridGap) / 2;
+constexpr int kDashGridCardH = 124;
+constexpr int kDashInfoY = 572;
+constexpr int kDashInfoH = 78;
+constexpr int kDashFooterY = 652;
+constexpr int kDashPlaylistX = 210;
+constexpr int kDashPlaylistY = 20;
+constexpr int kDashPlaylistW = 300;
+constexpr int kDashPlaylistH = 44;
+constexpr int kDashSettingsX = 1196;
+constexpr int kDashSettingsY = 20;
+constexpr int kDashSettingsSize = 44;
+
+// Splits a trailing quality tag ("FHD", "HD", "SD", "4K", "UHD") off a channel name for its chip.
+std::string splitQualityTag(const std::string &name, std::string &tag) {
+  tag.clear();
+  const std::size_t space = name.find_last_of(' ');
+  if (space == std::string::npos || space == 0) return name;
+  std::string last = name.substr(space + 1);
+  for (char &c : last) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  if (last == "FHD" || last == "HD" || last == "SD" || last == "4K" || last == "UHD") {
+    tag = last;
+    std::string base = name.substr(0, space);
+    while (!base.empty() && base.back() == ' ') base.pop_back();
+    return base;
+  }
+  return name;
+}
+
+const char *dashTypeIcon(StreamType type) {
+  switch (type) {
+    case StreamType::Favorites: return "heart";
+    case StreamType::Movies: return "movie";
+    case StreamType::Series: return "list-details";
+    case StreamType::Radio: return "radio";
+    default: return "device-tv";
+  }
+}
+
 // Section indexes in settingsSections().
 constexpr int kSectionPlaylists = 0;
 constexpr int kSectionParental = 3;
@@ -1818,21 +1880,21 @@ void App::handleDashboardTouchTap(int x, int y) {
     return x >= left && x < left + width && y >= top && y < top + height;
   };
 
-  if (contains(312, 12, 270, 62)) {
+  if (contains(kDashPlaylistX, kDashPlaylistY - 6, kDashPlaylistW, kDashPlaylistH + 12)) {
     state_.focus = FocusColumn::Playlist;
     handleDashboard(Button::Select);
     return;
   }
-  if (contains(1204, 10, 66, 66)) {
+  if (contains(kDashSettingsX - 8, kDashSettingsY - 8, kDashSettingsSize + 16, kDashSettingsSize + 16)) {
     openSettingsScreen();
     return;
   }
 
   const int typeCount = static_cast<int>(visibleTypes().size());
-  const int typeStart = windowStart(state_.selectedType, typeCount, 4);
-  for (int row = 0; row < 4; ++row) {
+  const int typeStart = windowStart(state_.selectedType, typeCount, kDashTypeRows);
+  for (int row = 0; row < kDashTypeRows; ++row) {
     const int index = typeStart + row;
-    if (index < typeCount && contains(32, 160 + row * 74, 272, 64)) {
+    if (index < typeCount && contains(kDashRailX + 12, kDashRailRowsY + row * kDashRailRowPitch, kDashRailW - 24, kDashRailRowPitch)) {
       state_.selectedType = index;
       state_.focus = FocusColumn::Types;
       handleDashboard(Button::Select);
@@ -1843,10 +1905,10 @@ void App::handleDashboardTouchTap(int x, int y) {
   const int categoryCount = usingNodeTree()
     ? (currentNodeChildrenAreItems() ? 1 : static_cast<int>(currentNodeChildren().size()))
     : static_cast<int>(visibleCategoriesForSelectedType().size());
-  const int categoryStart = windowStart(state_.selectedCategory, categoryCount, 9);
-  for (int row = 0; row < 9; ++row) {
+  const int categoryStart = windowStart(state_.selectedCategory, categoryCount, kDashCatRows);
+  for (int row = 0; row < kDashCatRows; ++row) {
     const int index = categoryStart + row;
-    if (index < categoryCount && contains(338, 154 + row * 42, 318, 42)) {
+    if (index < categoryCount && contains(kDashCatX + 12, kDashRowsY + row * kDashCatRowPitch, kDashCatW - 24, kDashCatRowPitch)) {
       state_.selectedCategory = index;
       state_.selectedChannel = 0;
       state_.focus = FocusColumn::Categories;
@@ -1859,15 +1921,16 @@ void App::handleDashboardTouchTap(int x, int y) {
     ? static_cast<int>(previewNodeChildren().size())
     : static_cast<int>(state_.loadedChannels.size());
   if (state_.channelGridView) {
-    const int start = gridWindowStart(state_.selectedChannel, channelCount, 2, 3);
-    const int cardW = (587 - 32 - 12) / 2;
-    for (int row = 0; row < 3; ++row) {
-      for (int col = 0; col < 2; ++col) {
-        const int index = start + row * 2 + col;
-        if (index < channelCount && contains(690 + col * (cardW + 12), 156 + row * 120, cardW, 108)) {
+    const int start = gridWindowStart(state_.selectedChannel, channelCount, kDashGridColumns, kDashGridRows);
+    for (int row = 0; row < kDashGridRows; ++row) {
+      for (int col = 0; col < kDashGridColumns; ++col) {
+        const int index = start + row * kDashGridColumns + col;
+        const int cardX = kDashChanX + 14 + col * (kDashGridCardW + kDashGridGap);
+        const int cardY = kDashRowsY + row * (kDashGridCardH + kDashGridGap);
+        if (index < channelCount && contains(cardX, cardY, kDashGridCardW, kDashGridCardH)) {
           state_.selectedChannel = index;
           state_.focus = FocusColumn::Channels;
-          if (x >= 690 + col * (cardW + 12) + cardW - 58) {
+          if (x >= cardX + kDashGridCardW - 52 && y < cardY + 52) {
             handleDashboard(Button::FavoriteToggle);
             return;
           }
@@ -1877,13 +1940,13 @@ void App::handleDashboardTouchTap(int x, int y) {
       }
     }
   } else {
-    const int start = windowStart(state_.selectedChannel, channelCount, 7);
-    for (int row = 0; row < 7; ++row) {
+    const int start = windowStart(state_.selectedChannel, channelCount, kDashListRows);
+    for (int row = 0; row < kDashListRows; ++row) {
       const int index = start + row;
-      if (index < channelCount && contains(690, 156 + row * 55, 555, 49)) {
+      if (index < channelCount && contains(kDashChanX + 14, kDashRowsY + row * kDashChanRowPitch, kDashChanW - 28, kDashChanRowPitch)) {
         state_.selectedChannel = index;
         state_.focus = FocusColumn::Channels;
-        if (x >= 1195) {
+        if (x >= kDashChanX + kDashChanW - 70) {
           handleDashboard(Button::FavoriteToggle);
           return;
         }
@@ -1895,7 +1958,7 @@ void App::handleDashboardTouchTap(int x, int y) {
 }
 
 void App::handleDashboardTouchDrag(int x, int y) {
-  if (touchStartY_ < 90 || touchStartY_ >= 560) {
+  if (touchStartY_ < kDashBodyY || touchStartY_ >= kDashBodyY + kDashBodyH) {
     return;
   }
 
@@ -1904,20 +1967,20 @@ void App::handleDashboardTouchDrag(int x, int y) {
   int count = 0;
   FocusColumn column = FocusColumn::Types;
 
-  if (touchStartX_ >= 18 && touchStartX_ < 318) {
-    rowHeight = 74;
+  if (touchStartX_ >= kDashRailX && touchStartX_ < kDashRailX + kDashRailW) {
+    rowHeight = kDashRailRowPitch;
     selected = &state_.selectedType;
     count = static_cast<int>(visibleTypes().size());
     column = FocusColumn::Types;
-  } else if (touchStartX_ >= 332 && touchStartX_ < 662) {
-    rowHeight = 42;
+  } else if (touchStartX_ >= kDashCatX && touchStartX_ < kDashCatX + kDashCatW) {
+    rowHeight = kDashCatRowPitch;
     selected = &state_.selectedCategory;
     count = usingNodeTree()
       ? (currentNodeChildrenAreItems() ? 1 : static_cast<int>(currentNodeChildren().size()))
       : static_cast<int>(visibleCategoriesForSelectedType().size());
     column = FocusColumn::Categories;
-  } else if (touchStartX_ >= 676 && touchStartX_ < 1263) {
-    rowHeight = state_.channelGridView ? 120 : 55;
+  } else if (touchStartX_ >= kDashChanX && touchStartX_ < kDashChanX + kDashChanW) {
+    rowHeight = state_.channelGridView ? kDashGridCardH + kDashGridGap : kDashChanRowPitch;
     selected = &state_.selectedChannel;
     count = usingNodeTree()
       ? static_cast<int>(previewNodeChildren().size())
@@ -4114,7 +4177,7 @@ void App::loadEpgForChannels(const std::vector<Channel> &channels) {
 }
 
 void App::loadVisibleEpgForChannelList() {
-  const int channelRows = state_.channelGridView ? 6 : 7;
+  const int channelRows = state_.channelGridView ? kDashGridColumns * kDashGridRows : kDashListRows;
 
   if (usingNodeTree()) {
     std::vector<const MediaNode *> nodes = previewNodeChildren();
@@ -4124,7 +4187,7 @@ void App::loadVisibleEpgForChannelList() {
 
     const int size = static_cast<int>(nodes.size());
     const int start = state_.channelGridView
-      ? gridWindowStart(state_.selectedChannel, size, 2, 3)
+      ? gridWindowStart(state_.selectedChannel, size, kDashGridColumns, kDashGridRows)
       : windowStart(state_.selectedChannel, size, channelRows);
 
     std::vector<Channel> visible;
@@ -4155,7 +4218,7 @@ void App::loadVisibleEpgForChannelList() {
 
   const int size = static_cast<int>(state_.loadedChannels.size());
   const int start = state_.channelGridView
-    ? gridWindowStart(state_.selectedChannel, size, 2, 3)
+    ? gridWindowStart(state_.selectedChannel, size, kDashGridColumns, kDashGridRows)
     : windowStart(state_.selectedChannel, size, channelRows);
   std::vector<Channel> visible;
 
@@ -4412,6 +4475,21 @@ void App::updateVodDetailsLoad() {
   } else if (!result.error.empty()) {
     std::printf("[KBORE][VOD] details failed for '%s': %s\n", result.channel.name.c_str(), result.error.c_str());
   }
+}
+
+// Fraction of the current programme already aired, for the progress bars.
+bool App::epgProgressForChannel(const Channel &channel, float &progress) const {
+  if (channel.type != StreamType::Live) return false;
+  const EpgPage *page = cachedEpgForChannel(channel);
+  if (!page || page->programs.empty()) return false;
+  const EpgProgramMatch match = currentProgramMatch(*page, &channel);
+  if (match.index < 0) return false;
+  const std::time_t now = currentUnixTime();
+  const ResolvedEpgRange range = resolveEpgRangeForNow(
+    page->programs[static_cast<std::size_t>(match.index)], now, page, static_cast<std::size_t>(match.index), match.interpretation);
+  if (!range.validRange || range.stop <= range.start) return false;
+  progress = std::clamp(static_cast<float>(now - range.start) / static_cast<float>(range.stop - range.start), 0.0f, 1.0f);
+  return true;
 }
 
 std::string App::epgLineForChannel(const Channel &channel) const {
@@ -6239,9 +6317,9 @@ void App::renderDashboardGraphic() {
   const Category *selectedCategory = selectedCategoryPtr();
   const std::string provider = providerLabel(state_.hasManifest ? state_.manifest.provider : Provider::Local);
 
-  const int listVisibleRows = 7;
-  const int gridColumns = 2;
-  const int gridRows = 3;
+  const int listVisibleRows = kDashListRows;
+  const int gridColumns = kDashGridColumns;
+  const int gridRows = kDashGridRows;
   const int visibleItemCapacity = state_.channelGridView ? gridColumns * gridRows : listVisibleRows;
   std::string footerUnit = "CHANNELS";
   int dashboardItemLoaded = static_cast<int>(state_.loadedChannels.size());
@@ -6282,16 +6360,10 @@ void App::renderDashboardGraphic() {
     }
   }
 
-  const Color text = rgb(248,250,252);
-  const Color textSoft = rgb(218,226,244);
-  const Color muted = rgb(150,163,190);
-  const Color panelTop = rgb(16,24,45);
-  const Color panelBottom = rgb(7,11,22);
-  const Color panelBorder = rgb(30,42,68);
-  const Color blue = rgb(20,132,255);
-  const Color brightBlue = rgb(0,190,255);
-  const Color green = rgb(57,220,35);
-  const Color card = rgba(13,20,37,220);
+  const Color text = kSetText;
+  const Color textSoft = kSetSoft;
+  const Color muted = kSetMuted;
+  const Color accent = kSetAccent;
 
   auto drawLogoOrFallback = [&](const Channel &channel, int x, int y, int w, int h) {
     if (!channel.logo.empty()) {
@@ -6305,155 +6377,100 @@ void App::renderDashboardGraphic() {
       imageCache_.request(channel.logo);
     }
 
-    gfx_.drawLogoFallback(channel.name, x, y, w, h, 2);
+    // Placeholder tile with the type icon.
+    gfx_.fillRoundRect(x, y, w, h, 10, rgb(22, 33, 58));
+    const int icon = std::min(w, h) / 2;
+    gfx_.drawIcon(dashTypeIcon(channel.type), x + (w - icon) / 2, y + (h - icon) / 2, icon, rgb(159, 179, 217));
   };
 
+  // Cards share the settings look: solid rounded fill, accent border + halo when focused, a
+  // quieter border when selected in a column without focus.
+  auto drawCard = [&](int x, int y, int w, int h, int radius, bool selected, bool focused) {
+    if (focused) {
+      gfx_.fillRoundRect(x - 4, y - 4, w + 8, h + 8, radius + 4, rgba(0, 191, 255, 30));
+      gfx_.fillRoundRect(x, y, w, h, radius, kSetRowFocus);
+      gfx_.strokeRoundRect(x, y, w, h, radius, accent, 2);
+    } else if (selected) {
+      gfx_.fillRoundRect(x, y, w, h, radius, kSetSelected);
+      gfx_.strokeRoundRect(x, y, w, h, radius, kSetSelectedBorder, 1);
+    } else {
+      gfx_.fillRoundRect(x, y, w, h, radius, kSetRow);
+    }
+  };
+
+  auto drawPanel = [&](int x, int w) {
+    gfx_.fillRoundRect(x, kDashBodyY, w, kDashBodyH, 20, kSetPanel);
+    gfx_.strokeRoundRect(x, kDashBodyY, w, kDashBodyH, 20, kSetPanelBorder, 1);
+  };
+
+  gfx_.fillRect(0, 0, Graphics::Width, Graphics::Height, rgb(6, 10, 20));
 
   // Header -----------------------------------------------------------------
-  gfx_.drawImageFileCentered(
-    "romfs:/logo/logo-horizontal.png",
-    24,
-    14,
-    280,
-    66
-  );
+  gfx_.drawImageFileCentered("romfs:/logo/logo-horizontal.png", kDashRailX, 18, 150, 48);
 
-  // Active playlist switcher. It intentionally shows only the user-defined
-  // playlist name, keeping the header clean.
-  Rect playlistSwitch{322, 22, 250, 42};
-  gfx_.fillRoundRect(
-    playlistSwitch.x,
-    playlistSwitch.y,
-    playlistSwitch.w,
-    playlistSwitch.h,
-    13,
-    rgba(15, 23, 42, 210)
-  );
   const bool playlistFocused = state_.focus == FocusColumn::Playlist;
-  gfx_.strokeRoundRect(
-    playlistSwitch.x,
-    playlistSwitch.y,
-    playlistSwitch.w,
-    playlistSwitch.h,
-    13,
-    playlistFocused ? brightBlue : rgba(72, 92, 128, 42),
-    playlistFocused ? 3 : 1
-  );
-  gfx_.drawText(
-    Graphics::fitText(activePlaylistName(), 18),
-    playlistSwitch.x + 18,
-    playlistSwitch.y + 14,
-    2,
-    text,
-    true
-  );
-  gfx_.drawTextRight(
-    "v",
-    playlistSwitch.x + playlistSwitch.w - 16,
-    playlistSwitch.y + 14,
-    2,
-    playlistFocused ? brightBlue : muted,
-    true
-  );
-
-  gfx_.fillCircle(984, 43, 6, green);
-  gfx_.drawTextRight("ONLINE", 1080, 36, 3, text, true);
-  gfx_.drawTextRight(formatSystemClockTime(), 1190, 30, 5, text, false);
-  gfx_.drawHeaderIcon("config", 1216, 20, 38, text);
-
-  auto drawPanel = [&](Rect r, const std::string &title, const std::string &icon, bool focused){
-    gfx_.fillVerticalGradient(r.x, r.y, r.w, r.h, panelTop, panelBottom);
-    gfx_.strokeRoundRect(r.x, r.y, r.w, r.h, 16, focused ? blue : panelBorder, focused ? 2 : 1);
-    gfx_.drawHeaderIcon(icon, r.x + 20, r.y + 17, 34, blue);
-    gfx_.drawText(title, r.x + 62, r.y + 23, 3, textSoft, true);
-  };
-
-  // Narrower Stream Types + wider channels.
-  Rect typesPanel{18, 90, 300, 470};
-  Rect categoriesPanel{332, 90, 330, 470};
-  Rect channelsPanel{676, 90, 587, 470};
-
-  drawPanel(typesPanel, usingNodeTree() ? "ROOT" : "STREAM TYPES", "layers", state_.focus == FocusColumn::Types);
-
-  std::string categoriesTitle = "CATEGORIES";
-  if (usingNodeTree()) {
-    const MediaNode *parent = currentNodeParent();
-    if (parent) {
-      categoriesTitle = Graphics::fitText(parent->title.empty() ? parent->name : parent->title, 18);
-    }
+  drawCard(kDashPlaylistX, kDashPlaylistY, kDashPlaylistW, kDashPlaylistH, 14, false, playlistFocused);
+  if (!playlistFocused) {
+    gfx_.strokeRoundRect(kDashPlaylistX, kDashPlaylistY, kDashPlaylistW, kDashPlaylistH, 14, rgb(31, 43, 69), 1);
   }
+  gfx_.drawIcon("playlist", kDashPlaylistX + 12, kDashPlaylistY + 12, 20, accent);
+  const std::string playlistName = Graphics::fitText(activePlaylistName(), 20);
+  gfx_.drawTextSize(playlistName, kDashPlaylistX + 42, kDashPlaylistY + 11, 16, text, true);
+  if (state_.hasManifest) {
+    gfx_.drawTextSize(provider, kDashPlaylistX + 50 + gfx_.textWidthSize(playlistName, 16, true), kDashPlaylistY + 14, 13, muted, false);
+  }
+  gfx_.drawIcon("chevron-down", kDashPlaylistX + kDashPlaylistW - 30, kDashPlaylistY + 13, 18, muted);
 
-  drawPanel(categoriesPanel, categoriesTitle, "categories", state_.focus == FocusColumn::Categories);
+  const std::string clock = formatSystemClockTime();
+  const int clockW = gfx_.textWidthSize(clock, 22, true);
+  gfx_.drawTextSize(clock, kDashSettingsX - 16 - clockW, 29, 22, text, true);
+  const int onlineW = gfx_.textWidthSize("Online", 16, false);
+  const int onlineX = kDashSettingsX - 16 - clockW - 18 - onlineW;
+  gfx_.drawTextSize("Online", onlineX, 34, 16, muted, false);
+  gfx_.fillCircle(onlineX - 12, 45, 5, rgb(52, 211, 153));
+  gfx_.fillCircle(kDashSettingsX + kDashSettingsSize / 2, kDashSettingsY + kDashSettingsSize / 2, kDashSettingsSize / 2, kSetPanel);
+  gfx_.drawIcon("settings", kDashSettingsX + 11, kDashSettingsY + 11, 22, rgb(220, 228, 245));
 
-  std::string chTitle = usingNodeTree() ? "NEXT / ITEMS" : "CHANNELS";
-  if (!usingNodeTree() && type) chTitle += " (" + type->label + ")";
-  chTitle += state_.channelGridView ? " - GRID" : " - LIST";
-  drawPanel(channelsPanel, chTitle, "channels", state_.focus == FocusColumn::Channels);
-  gfx_.drawTextRight(std::to_string(dashboardItemTotal) + " " + footerUnit, channelsPanel.x + channelsPanel.w - 28, channelsPanel.y + 25, 2, muted, false);
-  const bool channelPanelLoading =
-    state_.channelListLoading &&
-    !state_.loadedCategoryKey.empty() &&
-    state_.channelListLoadingKey == state_.loadedCategoryKey;
-
-  // Stream type/root cards --------------------------------------------------
-  // The left root/type panel has room for four cards plus the connection
-  // footer. Since Favorites adds a fifth root, render a sliding window around
-  // selectedType instead of hard-limiting the panel to the first four entries.
-  const int typeRows = 4;
-  const int typeStart = windowStart(
-    state_.selectedType,
-    static_cast<int>(types.size()),
-    typeRows
-  );
-  const int typeY = typesPanel.y + 70;
-
-  for (int row = 0; row < typeRows; ++row) {
+  // Content type rail --------------------------------------------------------
+  drawPanel(kDashRailX, kDashRailW);
+  const int typeStart = windowStart(state_.selectedType, static_cast<int>(types.size()), kDashTypeRows);
+  for (int row = 0; row < kDashTypeRows; ++row) {
     const int index = typeStart + row;
-    if (index >= static_cast<int>(types.size())) {
-      break;
-    }
-
+    if (index >= static_cast<int>(types.size())) break;
     const auto &t = types[static_cast<std::size_t>(index)];
     const bool selected = index == state_.selectedType;
-    Color base = typeColor(toString(t.id));
-    int y = typeY + row * 74;
-    gfx_.fillHorizontalGradient(typesPanel.x + 14, y, typesPanel.w - 28, 64, rgba(base.r,base.g,base.b, selected?110:55), rgba(12,18,34, selected?245:210));
-    gfx_.fillRoundRect(typesPanel.x + 14, y, typesPanel.w - 28, 64, 13, rgba(0,0,0,0));
-    gfx_.strokeRoundRect(typesPanel.x + 14, y, typesPanel.w - 28, 64, 13, selected ? brightBlue : rgba(72,92,128,24), selected ? 3 : 1);
-    gfx_.drawIconBox(toString(t.id), typesPanel.x + 26, y + 10, 44, lighten(base,25), darken(base,30), text);
-    gfx_.drawText(Graphics::fitText(t.label, 12), typesPanel.x + 82, y + 15, 3, text, true);
-    if (t.totalChannels > 0) gfx_.drawBadge(std::to_string(t.totalChannels), typesPanel.x + typesPanel.w - 68, y + 21, 42, 24, rgba(30,41,59,210), text);
-  }
+    const bool focused = selected && state_.focus == FocusColumn::Types;
+    const int x = kDashRailX + 12;
+    const int y = kDashRailRowsY + row * kDashRailRowPitch;
+    const int w = kDashRailW - 24;
+    if (selected || focused) drawCard(x, y, w, kDashRailRowH, 14, selected, focused);
 
-  if (static_cast<int>(types.size()) > typeRows) {
-    if (typeStart > 0) {
-      gfx_.drawTextRight("^", typesPanel.x + typesPanel.w - 24, typesPanel.y + 50, 2, muted, true);
-    }
-
-    if (typeStart + typeRows < static_cast<int>(types.size())) {
-      gfx_.drawTextRight("v", typesPanel.x + typesPanel.w - 24, typesPanel.y + typesPanel.h - 88, 2, muted, true);
+    const Color base = typeColor(toString(t.id));
+    gfx_.fillRoundRect(x + 12, y + 11, 34, 34, 10, selected ? base : rgba(base.r, base.g, base.b, 70));
+    gfx_.drawIcon(dashTypeIcon(t.id), x + 19, y + 18, 20, selected ? text : lighten(base, 90));
+    gfx_.drawTextSize(Graphics::fitText(t.label, 13), x + 58, y + 16, 17, selected ? text : textSoft, selected);
+    if (t.totalChannels > 0) {
+      const std::string count = std::to_string(t.totalChannels);
+      gfx_.drawTextSize(count, x + w - 12 - gfx_.textWidthSize(count, 13, selected), y + 20, 13, selected ? textSoft : muted, selected);
     }
   }
 
-  int cy = typesPanel.y + typesPanel.h - 74;
-  gfx_.fillRoundRect(typesPanel.x + 14, cy, typesPanel.w - 28, 56, 13, rgba(15,23,42,220));
-  gfx_.drawIconBox("OK", typesPanel.x+26, cy+9, 38, rgb(22,101,52), rgb(20,83,45), green);
-  gfx_.drawText("CONNECTED", typesPanel.x+78, cy+12, 3, text, true);
-  gfx_.drawText((provider + " ONLINE"), typesPanel.x+78, cy+37, 2, green, false);
-
+  // Categories ---------------------------------------------------------------
+  drawPanel(kDashCatX, kDashCatW);
+  std::string categoriesTitle = "Categories";
+  std::string categoriesSubtitle = type ? type->label : "";
   if (usingNodeTree()) {
-    gfx_.drawText(
-      Graphics::fitText(breadcrumbText(), 64),
-      categoriesPanel.x + 18,
-      categoriesPanel.y + categoriesPanel.h - 28,
-      1,
-      muted,
-      false
-    );
+    if (const MediaNode *parent = currentNodeParent()) {
+      const std::string parentName = parent->title.empty() ? parent->name : parent->title;
+      if (!state_.nodePath.empty()) {
+        categoriesTitle = Graphics::fitText(parentName, 20);
+        categoriesSubtitle.clear();
+      } else {
+        categoriesSubtitle = parentName;
+      }
+    }
   }
 
-  // Categories: no side acronym/icon, smaller text -------------------------
-  int catRows = 9;
   const int categoryTotal = categoriesFromNodes ? static_cast<int>(nodeChildren.size()) : static_cast<int>(categories.size());
   auto categoryAt = [&](int index) -> Category {
     if (!categoriesFromNodes) {
@@ -6468,242 +6485,222 @@ void App::renderDashboardGraphic() {
     }
     return category;
   };
-  int catStart = windowStart(state_.selectedCategory, categoryTotal, catRows);
-  for (int i=0; i<catRows; ++i) {
-    int index = catStart + i;
-    int y = categoriesPanel.y + 68 + i * 42;
-    if (index >= categoryTotal) break;
-    const Category c = categoryAt(index);
-    bool selected = index == state_.selectedCategory;
-    gfx_.fillRoundRect(categoriesPanel.x + 14, y, categoriesPanel.w - 30, 36, 10, selected ? rgba(18,45,94,230) : rgba(15,23,42,180));
-    gfx_.strokeRoundRect(categoriesPanel.x + 14, y, categoriesPanel.w - 30, 36, 10, selected ? brightBlue : rgba(72,92,128,24), selected ? 2 : 1);
-    gfx_.drawText(Graphics::fitText(c.name, 24), categoriesPanel.x + 32, y + 10, 2, selected ? text : textSoft, true);
-    gfx_.drawBadge(std::to_string(c.totalChannels), categoriesPanel.x + categoriesPanel.w - 72, y + 8, 42, 22, rgba(41,54,82,220), text);
+  gfx_.drawTextSize(categoriesTitle, kDashCatX + 20, kDashBodyY + 16, 18, text, true);
+  {
+    std::string meta = categoriesSubtitle;
+    if (categoryTotal > 0) meta += (meta.empty() ? "" : " - ") + std::to_string(categoryTotal);
+    meta = Graphics::fitText(meta, 20);
+    gfx_.drawTextSize(meta, kDashCatX + kDashCatW - 20 - gfx_.textWidthSize(meta, 13), kDashBodyY + 21, 13, muted, false);
   }
 
-  // Channels/movies/items ----------------------------------------------------
-  const int channelRows = state_.channelGridView ? gridRows : listVisibleRows;
+  const int catStart = windowStart(state_.selectedCategory, categoryTotal, kDashCatRows);
+  for (int i = 0; i < kDashCatRows; ++i) {
+    const int index = catStart + i;
+    if (index >= categoryTotal) break;
+    const Category c = categoryAt(index);
+    const bool selected = index == state_.selectedCategory;
+    const bool focused = selected && state_.focus == FocusColumn::Categories;
+    const int x = kDashCatX + 12;
+    const int y = kDashRowsY + i * kDashCatRowPitch;
+    const int w = kDashCatW - 24;
+    drawCard(x, y, w, kDashCatRowH, 12, selected, focused);
+    gfx_.drawTextSize(Graphics::fitText(c.name, 26), x + 14, y + 11, 16, selected ? text : textSoft, selected);
+    const std::string count = std::to_string(c.totalChannels);
+    gfx_.drawTextSize(count, x + w - 14 - gfx_.textWidthSize(count, 13, selected), y + 13, 13, selected ? textSoft : muted, selected);
+  }
+  if (categoryTotal > kDashCatRows) {
+    const int trackH = kDashCatRows * kDashCatRowPitch - (kDashCatRowPitch - kDashCatRowH);
+    const int thumbH = std::max(20, trackH * kDashCatRows / categoryTotal);
+    const int thumbY = kDashRowsY + (trackH - thumbH) * catStart / std::max(1, categoryTotal - kDashCatRows);
+    gfx_.fillRoundRect(kDashCatX + kDashCatW - 8, kDashRowsY, 3, trackH, 1, rgb(22, 33, 58));
+    gfx_.fillRoundRect(kDashCatX + kDashCatW - 8, thumbY, 3, thumbH, 1, rgb(59, 76, 112));
+  }
 
-  auto drawFavoriteMarker = [&](const std::string &indicator, int x, int y, int size) {
-    if (indicator == ">") {
-      gfx_.drawTextRight(">", x + size, y + std::max(0, size / 5), 2, muted, false);
-      return;
-    }
-
-    const bool filled = indicator == "*";
-    gfx_.drawImageFile(
-      filled ? "romfs:/images/favorite-on.png" : "romfs:/images/favorite-off.png",
-      x,
-      y,
-      size,
-      size,
-      false
-    );
-  };
-
-  auto drawItemCard = [&](const Channel &ch, const std::string &subtitle, const std::string &indicator, bool selected, int x, int y, int w, int h) {
-    gfx_.fillRoundRect(x, y, w, h, 14, selected ? rgba(12,23,52,245) : rgba(10,15,29,215));
-    gfx_.strokeRoundRect(x, y, w, h, 14, selected ? brightBlue : rgba(72,92,128,24), selected ? 3 : 1);
-
-    drawLogoOrFallback(ch, x + 12, y + 24, 64, 58);
-
-    const int textX = x + 88;
-    gfx_.drawText(Graphics::fitText(ch.name, 17), textX, y + 16, 2, text, true);
-    drawWrappedText(
-      gfx_,
-      Graphics::fitText(subtitle, 66),
-      textX,
-      y + 42,
-      3,
-      26,
-      1,
-      selected ? textSoft : muted,
-      false
-    );
-
-    drawFavoriteMarker(indicator, x + w - 42, y + 14, 24);
-  };
-
-  auto itemSubtitle = [&](const Channel &ch) {
-    if (ch.type == StreamType::Live) {
-      return epgLineForChannel(ch);
-    }
-
-    return std::string();
-  };
-
+  // Channels / items ---------------------------------------------------------
+  drawPanel(kDashChanX, kDashChanW);
+  std::string channelsTitle = "Channels";
   if (usingNodeTree()) {
-    if (state_.channelGridView) {
-      const int cardGap = 12;
-      const int cardW = (channelsPanel.w - 32 - cardGap) / 2;
-      const int cardH = 108;
-      const int startX = channelsPanel.x + 14;
-      const int startY = channelsPanel.y + 66;
-      const int start = gridWindowStart(
-        state_.selectedChannel,
-        static_cast<int>(nodePreview.size()),
-        gridColumns,
-        gridRows
-      );
+    if (currentNodeChildrenAreItems()) {
+      if (const MediaNode *parent = currentNodeParent()) channelsTitle = parent->title.empty() ? parent->name : parent->title;
+    } else if (const MediaNode *node = selectedCurrentNode()) {
+      channelsTitle = node->title.empty() ? node->name : node->title;
+    }
+  } else if (selectedCategory) {
+    channelsTitle = selectedCategory->name;
+  }
+  std::string unit = footerUnit;
+  for (char &c : unit) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  const std::string channelsMeta = std::to_string(dashboardItemTotal) + " " + unit;
+  const std::string channelsTitleFit = Graphics::fitText(channelsTitle, 30);
+  gfx_.drawTextSize(channelsTitleFit, kDashChanX + 20, kDashBodyY + 16, 18, text, true);
+  gfx_.drawTextSize(channelsMeta, kDashChanX + 30 + gfx_.textWidthSize(channelsTitleFit, 18, true), kDashBodyY + 21, 13, muted, false);
 
-      for (int row = 0; row < gridRows; ++row) {
-        for (int col = 0; col < gridColumns; ++col) {
-          const int index = start + row * gridColumns + col;
-          if (index >= static_cast<int>(nodePreview.size())) {
-            break;
-          }
+  // List / grid toggle (X).
+  {
+    const int tx = kDashChanX + kDashChanW - 20 - 80;
+    const int ty = kDashBodyY + 12;
+    gfx_.fillRoundRect(tx, ty, 80, 34, 12, kSetRow);
+    gfx_.strokeRoundRect(tx, ty, 80, 34, 12, rgb(31, 43, 69), 1);
+    gfx_.fillRoundRect(state_.channelGridView ? tx + 42 : tx + 4, ty + 3, 34, 28, 9, kSetSelected);
+    gfx_.drawIcon("layout-list", tx + 12, ty + 8, 18, state_.channelGridView ? muted : accent);
+    gfx_.drawIcon("layout-grid", tx + 50, ty + 8, 18, state_.channelGridView ? accent : muted);
+  }
 
-          const MediaNode *node = nodePreview[static_cast<std::size_t>(index)];
-          if (!node) {
-            continue;
-          }
+  const bool channelPanelLoading =
+    state_.channelListLoading &&
+    !state_.loadedCategoryKey.empty() &&
+    state_.channelListLoadingKey == state_.loadedCategoryKey;
 
-          const bool selected = index == state_.selectedChannel;
-          const bool playable = node->playable || !node->url.empty();
-          const bool folder = nodeCanHaveChildren(*node);
-          Channel ch = channelFromNode(*node);
-          std::string sub = folder
-            ? ("FOLDER • " + std::to_string(nodeCount(*node)) + " ITEMS")
-            : (playable ? itemSubtitle(ch) : "EMPTY");
-          std::string indicator = isFavorite(ch) ? "*" : (folder ? ">" : "<3");
+  struct ItemView {
+    Channel channel;
+    std::string name;
+    std::string quality;
+    std::string subtitle;
+    bool folder = false;
+    bool favorite = false;
+    bool live = false;
+  };
+  auto makeItemView = [&](const Channel &ch, bool folder, int childCount, bool playable) {
+    ItemView view;
+    view.channel = ch;
+    view.folder = folder;
+    view.name = splitQualityTag(ch.name, view.quality);
+    view.live = ch.type == StreamType::Live && !folder;
+    if (folder) {
+      view.subtitle = "Folder - " + std::to_string(childCount) + " items";
+    } else if (!playable) {
+      view.subtitle = "Empty";
+    } else if (ch.type == StreamType::Live) {
+      const std::string epg = epgLineForChannel(ch);
+      view.subtitle = (epg == "EPG not loaded" || epg == "EPG unavailable") ? "No guide data" : "Now - " + epg;
+    }
+    view.favorite = !folder && isFavorite(ch);
+    return view;
+  };
 
-          drawItemCard(
-            ch,
-            sub,
-            indicator,
-            selected,
-            startX + col * (cardW + cardGap),
-            startY + row * (cardH + cardGap),
-            cardW,
-            cardH
-          );
-        }
-      }
+  auto drawQualityChip = [&](const std::string &quality, int x, int y) -> int {
+    if (quality.empty()) return 0;
+    const int w = gfx_.textWidthSize(quality, 11, true) + 12;
+    const bool high = quality != "SD";
+    gfx_.fillRoundRect(x, y, w, 18, 6, high ? rgb(18, 48, 90) : rgb(26, 36, 64));
+    gfx_.drawTextSize(quality, x + 6, y + 2, 11, high ? rgb(165, 216, 255) : textSoft, true);
+    return w;
+  };
+
+  auto drawProgress = [&](const Channel &ch, int x, int y, int w) {
+    float progress = 0.0f;
+    if (!epgProgressForChannel(ch, progress)) return;
+    gfx_.fillRoundRect(x, y, w, 4, 2, rgb(30, 53, 86));
+    gfx_.fillRoundRect(x, y, std::max(4, static_cast<int>(w * progress)), 4, 2, accent);
+  };
+
+  const bool channelsFocused = state_.focus == FocusColumn::Channels;
+  auto drawListRow = [&](const ItemView &view, int index, int y, bool selected) {
+    const bool focused = selected && channelsFocused;
+    const int x = kDashChanX + 14;
+    const int w = kDashChanW - 28;
+    drawCard(x, y, w, kDashChanRowH, 14, false, focused);
+    if (selected && !focused) gfx_.strokeRoundRect(x, y, w, kDashChanRowH, 14, kSetSelectedBorder, 1);
+
+    char number[8];
+    std::snprintf(number, sizeof(number), "%03d", index + 1);
+    gfx_.drawTextSize(number, x + 10, y + 22, 13, focused ? rgb(185, 198, 224) : rgb(127, 141, 176), false);
+    if (view.folder) {
+      gfx_.fillRoundRect(x + 50, y + 11, 54, 40, 10, rgb(22, 33, 58));
+      gfx_.drawIcon("folder", x + 66, y + 20, 22, rgb(159, 179, 217));
     } else {
-      int chanStart = windowStart(state_.selectedChannel, static_cast<int>(nodePreview.size()), channelRows);
-
-      for (int i = 0; i < channelRows; ++i) {
-        int index = chanStart + i;
-        int y = channelsPanel.y + 66 + i * 55;
-
-        if (index >= static_cast<int>(nodePreview.size())) {
-          break;
-        }
-
-        const MediaNode *node = nodePreview[static_cast<std::size_t>(index)];
-        if (!node) {
-          continue;
-        }
-
-        bool selected = index == state_.selectedChannel;
-        const bool playable = node->playable || !node->url.empty();
-        const bool folder = nodeCanHaveChildren(*node);
-
-        gfx_.fillRoundRect(channelsPanel.x + 14, y, channelsPanel.w - 32, 49, 12, selected ? rgba(12,23,52,245) : rgba(10,15,29,215));
-        gfx_.strokeRoundRect(channelsPanel.x + 14, y, channelsPanel.w - 32, 49, 12, selected ? brightBlue : rgba(72,92,128,24), selected ? 2 : 1);
-
-        Channel ch = channelFromNode(*node);
-        drawLogoOrFallback(ch, channelsPanel.x + 30, y + 7, 48, 35);
-
-        const int nameX = channelsPanel.x + 94;
-        gfx_.drawText(Graphics::fitText(ch.name, 35), nameX, y + 9, 3, text, true);
-
-        std::string sub = folder
-          ? ("FOLDER • " + std::to_string(nodeCount(*node)) + " ITEMS")
-          : (playable ? itemSubtitle(ch) : "EMPTY");
-
-        gfx_.drawText(Graphics::fitText(sub, 42), nameX, y + 32, 2, muted, false);
-        drawFavoriteMarker(isFavorite(ch) ? "*" : (folder ? ">" : "<3"), channelsPanel.x + channelsPanel.w - 52, y + 13, 24);
-      }
+      drawLogoOrFallback(view.channel, x + 50, y + 11, 54, 40);
     }
 
-    if (nodePreview.empty()) {
-      gfx_.drawText("SELECT A FOLDER OR ITEM", channelsPanel.x + 40, channelsPanel.y + 178, 3, muted, false);
-      gfx_.drawText("PRESS A TO OPEN", channelsPanel.x + 40, channelsPanel.y + 206, 2, blue, true);
+    const int textX = x + 118;
+    const std::string name = Graphics::fitText(view.name, 34);
+    gfx_.drawTextSize(name, textX, y + 9, 16, text, focused);
+    drawQualityChip(view.quality, textX + gfx_.textWidthSize(name, 16, focused) + 8, y + 12);
+    const std::string subtitle = Graphics::fitText(view.subtitle, 52);
+    gfx_.drawTextSize(subtitle, textX, y + 35, 13, focused ? rgb(185, 198, 224) : muted, false);
+    if (focused && view.live) {
+      drawProgress(view.channel, textX + gfx_.textWidthSize(subtitle, 13) + 12, y + 42, 120);
+    }
+    if (view.favorite) {
+      gfx_.drawIcon("heart-filled", x + w - 34, y + 21, 20, rgb(244, 114, 182));
+    } else if (view.folder) {
+      gfx_.drawIcon("chevron-right", x + w - 36, y + 19, 24, muted);
+    }
+  };
+
+  auto drawGridCard = [&](const ItemView &view, int x, int y, bool selected) {
+    const bool focused = selected && channelsFocused;
+    drawCard(x, y, kDashGridCardW, kDashGridCardH, 16, false, focused);
+    if (selected && !focused) gfx_.strokeRoundRect(x, y, kDashGridCardW, kDashGridCardH, 16, kSetSelectedBorder, 1);
+    if (view.folder) {
+      gfx_.fillRoundRect(x + 14, y + 14, 80, 56, 12, rgb(22, 33, 58));
+      gfx_.drawIcon("folder", x + 40, y + 28, 28, rgb(159, 179, 217));
+    } else {
+      drawLogoOrFallback(view.channel, x + 14, y + 14, 80, 56);
+    }
+    const std::string name = Graphics::fitText(view.name, 18);
+    gfx_.drawTextSize(name, x + 106, y + 16, 16, text, focused);
+    drawQualityChip(view.quality, x + 106, y + 44);
+    const std::string subtitle = Graphics::fitText(view.subtitle, 40);
+    gfx_.drawTextSize(subtitle, x + 14, y + 82, 13, focused ? rgb(185, 198, 224) : muted, false);
+    if (focused && view.live) drawProgress(view.channel, x + 14, y + 106, kDashGridCardW - 28);
+    if (view.favorite) gfx_.drawIcon("heart-filled", x + kDashGridCardW - 34, y + 14, 20, rgb(244, 114, 182));
+  };
+
+  const int itemCount = usingNodeTree() ? static_cast<int>(nodePreview.size()) : static_cast<int>(state_.loadedChannels.size());
+  auto itemViewAt = [&](int index) -> ItemView {
+    if (usingNodeTree()) {
+      const MediaNode *node = nodePreview[static_cast<std::size_t>(index)];
+      const bool folder = nodeCanHaveChildren(*node);
+      return makeItemView(channelFromNode(*node), folder, nodeCount(*node), node->playable || !node->url.empty());
+    }
+    return makeItemView(state_.loadedChannels[static_cast<std::size_t>(index)], false, 0, true);
+  };
+
+  if (state_.channelGridView) {
+    const int start = gridWindowStart(state_.selectedChannel, itemCount, kDashGridColumns, kDashGridRows);
+    for (int row = 0; row < kDashGridRows; ++row) {
+      for (int col = 0; col < kDashGridColumns; ++col) {
+        const int index = start + row * kDashGridColumns + col;
+        if (index >= itemCount) break;
+        if (usingNodeTree() && !nodePreview[static_cast<std::size_t>(index)]) continue;
+        drawGridCard(itemViewAt(index),
+          kDashChanX + 14 + col * (kDashGridCardW + kDashGridGap),
+          kDashRowsY + row * (kDashGridCardH + kDashGridGap),
+          index == state_.selectedChannel);
+      }
     }
   } else {
-    if (state_.channelGridView) {
-      const int cardGap = 12;
-      const int cardW = (channelsPanel.w - 32 - cardGap) / 2;
-      const int cardH = 108;
-      const int startX = channelsPanel.x + 14;
-      const int startY = channelsPanel.y + 66;
-      const int start = gridWindowStart(
-        state_.selectedChannel,
-        static_cast<int>(state_.loadedChannels.size()),
-        gridColumns,
-        gridRows
-      );
-
-      for (int row = 0; row < gridRows; ++row) {
-        for (int col = 0; col < gridColumns; ++col) {
-          const int index = start + row * gridColumns + col;
-          if (index >= static_cast<int>(state_.loadedChannels.size())) {
-            break;
-          }
-
-          const auto &ch = state_.loadedChannels[static_cast<std::size_t>(index)];
-          const bool selected = index == state_.selectedChannel;
-          drawItemCard(
-            ch,
-            itemSubtitle(ch),
-            isFavorite(ch) ? "*" : "<3",
-            selected,
-            startX + col * (cardW + cardGap),
-            startY + row * (cardH + cardGap),
-            cardW,
-            cardH
-          );
-        }
-      }
-    } else {
-      int chanStart = windowStart(state_.selectedChannel, (int)state_.loadedChannels.size(), channelRows);
-      for (int i=0; i<channelRows; ++i) {
-        int index = chanStart + i;
-        int y = channelsPanel.y + 66 + i * 55;
-        if (index >= (int)state_.loadedChannels.size()) break;
-        const auto &ch = state_.loadedChannels[index];
-        bool selected = index == state_.selectedChannel;
-        gfx_.fillRoundRect(channelsPanel.x + 14, y, channelsPanel.w - 32, 49, 12, selected ? rgba(12,23,52,245) : rgba(10,15,29,215));
-        gfx_.strokeRoundRect(channelsPanel.x + 14, y, channelsPanel.w - 32, 49, 12, selected ? brightBlue : rgba(72,92,128,24), selected ? 2 : 1);
-
-        // Prefer the real logo from the API. If it is missing or cannot be decoded, use a small acronym fallback.
-        drawLogoOrFallback(ch, channelsPanel.x + 30, y + 7, 48, 35);
-
-        const int nameX = channelsPanel.x + 94;
-        gfx_.drawText(Graphics::fitText(ch.name, 35), nameX, y + 9, 3, text, true);
-        gfx_.drawText(Graphics::fitText(itemSubtitle(ch), 42), nameX, y + 32, 2, muted, false);
-        drawFavoriteMarker(isFavorite(ch) ? "*" : "<3", channelsPanel.x + channelsPanel.w - 52, y + 13, 24);
-      }
+    const int start = windowStart(state_.selectedChannel, itemCount, kDashListRows);
+    for (int i = 0; i < kDashListRows; ++i) {
+      const int index = start + i;
+      if (index >= itemCount) break;
+      if (usingNodeTree() && !nodePreview[static_cast<std::size_t>(index)]) continue;
+      drawListRow(itemViewAt(index), index, kDashRowsY + i * kDashChanRowPitch, index == state_.selectedChannel);
     }
+  }
 
-    if (state_.loadedChannels.empty()) {
-      gfx_.drawText("SELECT A CATEGORY", channelsPanel.x + 40, channelsPanel.y + 178, 3, muted, false);
-      gfx_.drawText("PRESS A TO LOAD", channelsPanel.x + 40, channelsPanel.y + 206, 2, blue, true);
-    }
+  if (itemCount == 0) {
+    gfx_.drawTextSize(usingNodeTree() ? "Select a folder or item" : "Select a category", kDashChanX + 40, kDashBodyY + 190, 20, textSoft, true);
+    gfx_.drawTextSize("Press A to open it", kDashChanX + 40, kDashBodyY + 222, 15, muted, false);
   }
 
   const bool itemListLoading = state_.channelListLoading && (usingNodeTree() || channelPanelLoading);
   if (itemListLoading) {
     const char spinnerChars[4] = {'|', '/', '-', '\\'};
-    const int spinnerIndex = static_cast<int>((nowMs() / 140) % 4);
-    std::string spinner(1, spinnerChars[spinnerIndex]);
-    const int badgeW = 190;
-    const int badgeH = 34;
-    const int badgeX = channelsPanel.x + channelsPanel.w - badgeW - 22;
-    const int badgeY = channelsPanel.y + channelsPanel.h - badgeH - 18;
-
-    gfx_.fillRoundRect(badgeX, badgeY, badgeW, badgeH, 12, rgba(15, 23, 42, 235));
-    gfx_.strokeRoundRect(badgeX, badgeY, badgeW, badgeH, 12, rgba(0, 191, 255, 115), 1);
-    gfx_.drawText(spinner, badgeX + 16, badgeY + 8, 2, brightBlue, true);
-    gfx_.drawText("Loading items", badgeX + 42, badgeY + 10, 1, text, true);
+    std::string spinner(1, spinnerChars[static_cast<int>((nowMs() / 140) % 4)]);
+    const int badgeW = 170;
+    const int badgeX = kDashChanX + kDashChanW - badgeW - 20;
+    const int badgeY = kDashBodyY + kDashBodyH - 34 - 14;
+    gfx_.fillRoundRect(badgeX, badgeY, badgeW, 34, 17, rgb(17, 27, 49));
+    gfx_.strokeRoundRect(badgeX, badgeY, badgeW, 34, 17, rgba(0, 191, 255, 115), 1);
+    gfx_.drawTextSize(spinner, badgeX + 16, badgeY + 7, 16, accent, true);
+    gfx_.drawTextSize("Loading items", badgeX + 40, badgeY + 8, 14, text, true);
   }
 
-  // Info panel: smaller footer text ----------------------------------------
-  Rect info{18, 575, 1245, 88};
-  gfx_.fillVerticalGradient(info.x, info.y, info.w, info.h, rgba(27,35,52,235), rgba(13,18,29,235));
-  gfx_.fillRoundRect(info.x, info.y, info.w, info.h, 14, rgba(0,0,0,0));
-  gfx_.strokeRoundRect(info.x, info.y, info.w, info.h, 14, rgba(72,92,128,35), 1);
+  // Info strip ----------------------------------------------------------------
+  gfx_.fillRoundRect(kDashRailX, kDashInfoY, kDashChanX + kDashChanW - kDashRailX, kDashInfoH, 18, kSetPanel);
+  gfx_.strokeRoundRect(kDashRailX, kDashInfoY, kDashChanX + kDashChanW - kDashRailX, kDashInfoH, 18, kSetPanelBorder, 1);
   if (selectedChannel) {
     const Channel &resolvedDetailsChannel = detailsChannel ? *detailsChannel : *selectedChannel;
     const bool detailsApplies = isVodType(resolvedDetailsChannel.type);
@@ -6724,55 +6721,80 @@ void App::renderDashboardGraphic() {
       displayChannel.logo = details->posterUrl;
     }
 
-    drawLogoOrFallback(displayChannel, info.x + 34, info.y + 13, 154, 62);
+    drawLogoOrFallback(displayChannel, kDashRailX + 16, kDashInfoY + 11, 96, 56);
     const std::string footerTitle = details && !details->title.empty()
       ? details->title
       : resolvedDetailsChannel.name;
-    gfx_.drawText(Graphics::fitText(footerTitle, 42), info.x + 210, info.y + 18, 2, text, true);
-    std::string detailLine;
-    if (selectedChannel->type == StreamType::Live) {
-      detailLine = epgNowNextLine(*selectedChannel);
-    } else {
-      if (details && (!details->description.empty() || !details->releaseDate.empty())) {
-        detailLine = details->description.empty() ? "No description available." : details->description;
-        std::string meta;
-        if (!details->releaseDate.empty()) {
-          meta += formatReleaseDate(details->releaseDate);
-        }
-        if (!meta.empty()) {
-          detailLine = meta + "\n" + detailLine;
-        }
-      } else if (!detailsKey.empty() &&
-                 state_.vodDetailsAttemptedKeys.count(detailsKey) &&
-                 !state_.vodDetailsByKey.count(detailsKey)) {
-        detailLine = "Loading details...";
-      } else {
-        detailLine =
-          std::string(resolvedDetailsChannel.type == StreamType::Movies ? "MOVIE" :
-            (resolvedDetailsChannel.type == StreamType::Series ? "SERIES" : "ITEM")) +
-          "  " +
-          (resolvedDetailsChannel.group.empty() ? "No category" : resolvedDetailsChannel.group);
-        if (!resolvedDetailsChannel.streamId.empty()) {
-          detailLine += "  ID " + resolvedDetailsChannel.streamId;
-        } else if (!resolvedDetailsChannel.id.empty()) {
-          detailLine += "  ID " + resolvedDetailsChannel.id;
-        }
-      }
-    }
-    drawWrappedText(gfx_, detailLine, info.x + 210, info.y + 46, 2, 86, 1, muted);
-  } else {
-    gfx_.drawText(state_.hasManifest ? Graphics::fitText(state_.manifest.name, 34) : "NSTV", info.x + 40, info.y + 30, 4, text, true);
-  }
-  gfx_.drawText("PAGE " + std::to_string(dashboardPage) + " / " + std::to_string(dashboardTotalPages), info.x + 610, info.y + 24, 2, text, true);
-  gfx_.drawText("LOADED: " + std::to_string(dashboardItemLoaded) + " / " + std::to_string(dashboardItemTotal) + " " + footerUnit, info.x + 610, info.y + 50, 1, blue, true);
-  gfx_.drawText(provider + ": " + Graphics::fitText(state_.hasManifest ? state_.manifest.name : "CONFIGURE", 38), info.x + 940, info.y + 24, 2, text, false);
-  gfx_.drawText(std::string("USABILITY 1.0.1 ") + (state_.channelGridView ? "GRID" : "LIST"), info.x + 978, info.y + 54, 1, green, false);
+    const int infoX = kDashRailX + 128;
+    gfx_.drawTextSize(Graphics::fitText(footerTitle, 60), infoX, kDashInfoY + 12, 17, text, true);
 
-  // Controls footer: smaller text ------------------------------------------
-  Rect foot{18, 675, 1245, 36};
-  gfx_.fillRoundRect(foot.x, foot.y, foot.w, foot.h, 10, rgba(17,24,39,240));
-  gfx_.strokeRoundRect(foot.x, foot.y, foot.w, foot.h, 10, rgba(72,92,128,28), 1);
-  gfx_.drawText("UP - PLAYLISTS   | LEFT/RIGHT - COLUMNS/CARD | L/R - SKIP 10 | A - SELECT | B - BACK | X - VIEW | Y - FAVORITE | + - PLAYLISTS", foot.x + 26, foot.y + 13, 1, text, true);
+    std::string line1;
+    std::string line2;
+    if (selectedChannel->type == StreamType::Live) {
+      const std::string nowNext = epgNowNextLine(*selectedChannel);
+      const std::size_t newline = nowNext.find('\n');
+      line1 = newline == std::string::npos ? nowNext : nowNext.substr(0, newline);
+      line2 = newline == std::string::npos ? "" : nowNext.substr(newline + 1);
+    } else if (details && (!details->description.empty() || !details->releaseDate.empty())) {
+      line1 = details->releaseDate.empty() ? "" : formatReleaseDate(details->releaseDate);
+      line2 = details->description.empty() ? "No description available." : details->description;
+      if (line1.empty()) { line1 = line2; line2.clear(); }
+    } else if (!detailsKey.empty() && state_.vodDetailsAttemptedKeys.count(detailsKey) && !state_.vodDetailsByKey.count(detailsKey)) {
+      line1 = "Loading details...";
+    } else {
+      line1 = std::string(resolvedDetailsChannel.type == StreamType::Movies ? "Movie" :
+        (resolvedDetailsChannel.type == StreamType::Series ? "Series" : "Item")) +
+        (resolvedDetailsChannel.group.empty() ? "" : " - " + resolvedDetailsChannel.group);
+    }
+    const std::string line1Fit = Graphics::fitText(line1, 70);
+    gfx_.drawTextSize(line1Fit, infoX, kDashInfoY + 38, 14, textSoft, false);
+    if (selectedChannel->type == StreamType::Live) {
+      drawProgress(*selectedChannel, infoX + gfx_.textWidthSize(line1Fit, 14) + 14, kDashInfoY + 46, 140);
+    }
+    if (!line2.empty()) {
+      gfx_.drawTextSize(Graphics::fitText(line2, 96), infoX, kDashInfoY + 56, 13, muted, false);
+    }
+
+    if (dashboardItemTotal > 0 && state_.focus == FocusColumn::Channels) {
+      const std::string position = std::to_string(state_.selectedChannel + 1) + " of " + std::to_string(dashboardItemTotal);
+      gfx_.drawTextSize(position, kDashChanX + kDashChanW - 20 - gfx_.textWidthSize(position, 14), kDashInfoY + 30, 14, muted, false);
+    }
+  } else if (state_.hasManifest) {
+    gfx_.drawTextSize(Graphics::fitText(state_.manifest.name, 40), kDashRailX + 24, kDashInfoY + 16, 18, text, true);
+    gfx_.drawTextSize(provider, kDashRailX + 24, kDashInfoY + 44, 14, muted, false);
+  } else {
+    gfx_.drawTextSize("No playlist yet", kDashRailX + 24, kDashInfoY + 16, 18, text, true);
+    gfx_.drawTextSize("Press + to open Settings and add an M3U playlist or Xtream account.", kDashRailX + 24, kDashInfoY + 44, 14, muted, false);
+  }
+
+  // Controller hints ----------------------------------------------------------
+  std::vector<std::pair<std::string, std::string>> hints;
+  switch (state_.focus) {
+    case FocusColumn::Playlist:
+      hints = {{"A", "Switch playlist"}, {"+", "Settings"}};
+      break;
+    case FocusColumn::Types:
+      hints = {{"A", "Open"}, {"+", "Settings"}};
+      break;
+    case FocusColumn::Categories:
+      hints = {{"A", "Open"}, {"+", "Settings"}};
+      if (usingNodeTree() && !state_.nodePath.empty()) hints.push_back({"B", "Back"});
+      break;
+    case FocusColumn::Channels: {
+      bool folderFocused = false;
+      if (usingNodeTree() && state_.selectedChannel >= 0 && state_.selectedChannel < itemCount) {
+        if (const MediaNode *node = nodePreview[static_cast<std::size_t>(state_.selectedChannel)]) folderFocused = nodeCanHaveChildren(*node);
+      }
+      hints = {{"A", folderFocused ? "Open" : "Watch"}};
+      if (!folderFocused) hints.push_back({"Y", "Favorite"});
+      hints.push_back({"X", state_.channelGridView ? "List view" : "Grid view"});
+      hints.push_back({"LRS", "Skip 10"});
+      hints.push_back({"+", "Settings"});
+      hints.push_back({"B", "Back"});
+      break;
+    }
+  }
+  renderFooterHints(hints, "", kDashFooterY);
 
   if (state_.loading) {
     renderLoadingOverlay(state_.loadingMessage.empty() ? "Loading" : state_.loadingMessage);
@@ -7388,18 +7410,26 @@ void App::renderSettingsShell(int activeSection, bool sectionListFocused) {
 
 // Controller hints, right-aligned in the footer: {glyph, label}. Glyph "A"/"B"/"X"/"Y" draws a
 // Switch-style button; "LR" draws the left/right D-pad icon.
-void App::renderFooterHints(const std::vector<std::pair<std::string, std::string>> &hints, const std::string &leftNote) {
+void App::renderFooterHints(const std::vector<std::pair<std::string, std::string>> &hints, const std::string &leftNote, int footerY) {
+  if (footerY < 0) footerY = kSettingsFooterY;
   if (!leftNote.empty()) {
-    gfx_.drawTextSize(leftNote, kSettingsNavX, kSettingsFooterY + 27, 15, kSetMuted, false);
+    gfx_.drawTextSize(leftNote, kSettingsNavX, footerY + 27, 15, kSetMuted, false);
   }
   int x = kSettingsInnerRight + 30;
   for (auto it = hints.rbegin(); it != hints.rend(); ++it) {
     const int labelW = gfx_.textWidthSize(it->second, 16, true);
     x -= labelW;
-    gfx_.drawTextSize(it->second, x, kSettingsFooterY + 26, 16, kSetSoft, true);
+    gfx_.drawTextSize(it->second, x, footerY + 26, 16, kSetSoft, true);
     x -= 9 + 30;
-    const int cy = kSettingsFooterY + 38;
-    if (it->first == "LR") {
+    const int cy = footerY + 38;
+    if (it->first == "LRS") {
+      // Shoulder buttons: two small pills.
+      x -= 26;
+      gfx_.fillRoundRect(x, cy - 12, 24, 24, 7, kSetText);
+      gfx_.drawTextSize("L", x + 7, cy - 10, 14, rgb(6, 10, 20), true);
+      gfx_.fillRoundRect(x + 30, cy - 12, 24, 24, 7, kSetText);
+      gfx_.drawTextSize("R", x + 37, cy - 10, 14, rgb(6, 10, 20), true);
+    } else if (it->first == "LR") {
       gfx_.fillRoundRect(x, cy - 15, 30, 30, 8, rgb(26, 36, 64));
       gfx_.drawIcon("arrows-horizontal", x + 5, cy - 10, 20, kSetText);
     } else {
