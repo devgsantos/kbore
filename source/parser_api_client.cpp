@@ -1,4 +1,5 @@
 #include "nstv/parser_api_client.hpp"
+#include "nstv/i18n.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -215,7 +216,7 @@ ManifestLoadResult ParserApiClient::loadManifestEndpointWithCacheText(
   const std::string &body,
   Provider provider
 ) const {
-  progress("Downloading manifest...");
+  progress(tr("Downloading manifest..."));
 
   /*
     For large dynamic manifests, request the raw gzip response instead of
@@ -228,7 +229,7 @@ ManifestLoadResult ParserApiClient::loadManifestEndpointWithCacheText(
     authHeaders(),
     [this](std::size_t bytes) {
       std::ostringstream message;
-      message << "Downloading manifest... " << (bytes / 1024) << " KB";
+      message << tr("Downloading manifest... ") << (bytes / 1024) << " KB";
       progress(message.str());
     },
     false
@@ -254,7 +255,7 @@ ManifestLoadResult ParserApiClient::loadManifestEndpointWithCacheText(
 
   if (bodyIsGzip) {
     std::ostringstream message;
-    message << "Decompressing manifest... " << (res.body.size() / 1024) << " KB";
+    message << tr("Decompressing manifest... ") << (res.body.size() / 1024) << " KB";
     progress(message.str());
     responseText = gunzipBytes(res.body);
   } else {
@@ -263,7 +264,7 @@ ManifestLoadResult ParserApiClient::loadManifestEndpointWithCacheText(
 
   {
     std::ostringstream message;
-    message << "Parsing manifest tree... " << (responseText.size() / 1024) << " KB";
+    message << tr("Parsing manifest tree... ") << (responseText.size() / 1024) << " KB";
     progress(message.str());
   }
 
@@ -274,7 +275,7 @@ ManifestLoadResult ParserApiClient::loadManifestEndpointWithCacheText(
   }
 
   std::ostringstream message;
-  message << "Manifest ready: "
+  message << tr("Manifest ready: ")
           << (manifest.totalItems > 0 ? manifest.totalItems : manifest.totalChannels)
           << " items";
   progress(message.str());

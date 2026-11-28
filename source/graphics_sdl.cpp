@@ -59,7 +59,20 @@ Color mix(Color a, Color b, float t) {
   };
 }
 
-std::string normalizeAscii(const std::string &input) {
+// Accented Latin letters and common typographic punctuation the bundled Open Sans covers. Kept
+// as UTF-8 for TTF rendering so pt-BR/es-ES text (and channel names) show their accents.
+bool keepForTtf(uint32_t cp) {
+  if (cp >= 0x00A0 && cp <= 0x017F) return cp != 0x00AD;  // Latin-1 Supplement + Latin Extended-A
+  switch (cp) {
+    case 0x2013: case 0x2014: case 0x2018: case 0x2019: case 0x201C: case 0x201D:
+    case 0x2022: case 0x2026:
+      return true;
+    default:
+      return false;
+  }
+}
+
+std::string normalizeText(const std::string &input, bool keepLatin) {
   // Normalize display text for Switch UI:
   // - remove emoji, variation selectors and decorative symbols that break rendering
   // - transliterate common Latin accents to ASCII
@@ -101,6 +114,12 @@ std::string normalizeAscii(const std::string &input) {
       len = 4;
     } else {
       ++i;
+      continue;
+    }
+
+    if (keepLatin && keepForTtf(cp)) {
+      out.append(input, i, len);
+      i += len;
       continue;
     }
 
@@ -158,6 +177,9 @@ std::string normalizeAscii(const std::string &input) {
 
   return cleaned;
 }
+
+std::string normalizeAscii(const std::string &input) { return normalizeText(input, false); }
+std::string normalizeDisplay(const std::string &input) { return normalizeText(input, true); }
 
 std::array<uint8_t, 7> fallbackGlyph(char ch) {
   if (ch >= 'a' && ch <= 'z') ch = char(ch - 'a' + 'A');
@@ -874,7 +896,7 @@ bool drawTextWithFont(TTF_Font *font, const std::string &text, int x, int y, Col
   auto found = g_textTextureCache.find(key);
   if (found == g_textTextureCache.end()) {
     LruTexture entry;
-    const std::string s = normalizeAscii(text);
+    const std::string s = normalizeDisplay(text);
     SDL_Surface *surface = s.empty() ? nullptr : TTF_RenderUTF8_Blended(font, s.c_str(), SDL_Color{255, 255, 255, 255});
     if (surface) {
       entry.texture = SDL_CreateTextureFromSurface(g_renderer, surface);
@@ -903,7 +925,7 @@ int textWidthWithFont(TTF_Font *font, const std::string &text) {
   if (textFound != g_textTextureCache.end()) return textFound->second.width;
   auto found = g_textWidthCache.find(key);
   if (found != g_textWidthCache.end()) return found->second;
-  const std::string s = normalizeAscii(text);
+  const std::string s = normalizeDisplay(text);
   int w = 0, h = 0;
   TTF_SizeUTF8(font, s.c_str(), &w, &h);
   g_textWidthCache.emplace(std::move(key), w);
@@ -973,11 +995,22 @@ void Graphics::drawIcon(const std::string &name, int x, int y, int size, Color c
 #endif
 }
 
+// Truncates by characters (UTF-8 code points), never splitting a multi-byte sequence.
 std::string Graphics::fitText(const std::string &text, int maxChars) {
-  std::string s = normalizeAscii(text);
-  if (int(s.size()) <= maxChars) return s;
-  if (maxChars <= 3) return s.substr(0, std::max(0, maxChars));
-  return s.substr(0, maxChars-3) + "...";
+  const std::string s = normalizeDisplay(text);
+  auto byteOffsetOf = [&](int chars) {
+    std::size_t i = 0;
+    for (int n = 0; i < s.size() && n < chars; ++n) {
+      ++i;
+      while (i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) ++i;
+    }
+    return i;
+  };
+  int count = 0;
+  for (unsigned char c : s) if ((c & 0xC0) != 0x80) ++count;
+  if (count <= maxChars) return s;
+  if (maxChars <= 3) return s.substr(0, byteOffsetOf(std::max(0, maxChars)));
+  return s.substr(0, byteOffsetOf(maxChars - 3)) + "...";
 }
 
 void Graphics::drawBadge(const std::string &text, int x, int y, int w, int h, Color bg, Color fg) {

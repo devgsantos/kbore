@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <ctime>
 #include <iostream>
 #include <thread>
@@ -411,6 +412,30 @@ void setMediaPlaybackActive(bool active) {
   mediaPlaybackActive = active;
 #else
   (void)active;
+#endif
+}
+
+std::string platformSystemLanguage() {
+#ifdef __SWITCH__
+  std::string result;
+  if (R_SUCCEEDED(setInitialize())) {
+    u64 code = 0;
+    SetLanguage language = SetLanguage_ENUS;
+    if (R_SUCCEEDED(setGetSystemLanguage(&code)) && R_SUCCEEDED(setMakeLanguage(code, &language))) {
+      switch (language) {
+        case SetLanguage_PTBR:
+        case SetLanguage_PT: result = "pt-BR"; break;
+        case SetLanguage_ES:
+        case SetLanguage_ES419: result = "es-ES"; break;
+        default: result = "en-US"; break;
+      }
+    }
+    setExit();
+  }
+  return result;
+#else
+  const char *lang = std::getenv("LANG");
+  return lang ? lang : "";
 #endif
 }
 

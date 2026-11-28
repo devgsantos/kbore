@@ -1,4 +1,5 @@
 #include "nstv/config.hpp"
+#include "nstv/i18n.hpp"
 #include "nstv/json.hpp"
 
 #include <algorithm>
@@ -280,7 +281,7 @@ Config loadConfig() {
         cfg.sleepWarningSeconds = json["sleep_warning_seconds"].asInt(json["sleepWarningSeconds"].asInt(60));
         cfg.manifestRefreshHours = json["manifest_refresh_hours"].asInt(json["manifestRefreshHours"].asInt(24));
         cfg.epgRefreshHours = json["epg_refresh_hours"].asInt(json["epgRefreshHours"].asInt(12));
-        cfg.uiLanguage = json["ui_language"].asString(json["uiLanguage"].asString("en"));
+        cfg.uiLanguage = json["ui_language"].asString(json["uiLanguage"].asString(""));
         cfg.parentalPin = json["parental_pin"].asString(json["parentalPin"].asString("0000"));
 
         const Json &parentalRules = json["parental_rules"].isObject()
@@ -357,8 +358,9 @@ Config loadConfig() {
     if (cfg.manifestRefreshHours > 168) cfg.manifestRefreshHours = 168;
     if (cfg.epgRefreshHours < 0) cfg.epgRefreshHours = 0;
     if (cfg.epgRefreshHours > 72) cfg.epgRefreshHours = 72;
-    if (cfg.uiLanguage.empty()) cfg.uiLanguage = "en";
-    cfg.uiLanguage = cfg.uiLanguage.substr(0, 8);
+    // "en" was the old built-in default (no real choice existed), so it follows the console
+    // language like an unset value; explicit picks are stored as pt-BR / en-US / es-ES.
+    cfg.uiLanguage = cfg.uiLanguage == "en" ? std::string() : normalizeUiLanguage(cfg.uiLanguage);
     cfg.parentalPin.erase(
       std::remove_if(cfg.parentalPin.begin(), cfg.parentalPin.end(), [](unsigned char c) {
         return !std::isdigit(c);
@@ -429,7 +431,7 @@ Config loadConfig() {
   if (cfg.epgRefreshHours == 12 && legacy.epgRefreshHours != 12) {
     cfg.epgRefreshHours = legacy.epgRefreshHours;
   }
-  if (cfg.uiLanguage == "en" && legacy.uiLanguage != "en") {
+  if (cfg.uiLanguage.empty() && !legacy.uiLanguage.empty()) {
     cfg.uiLanguage = legacy.uiLanguage;
   }
   if (cfg.parentalPin == "0000" && legacy.parentalPin != "0000") {

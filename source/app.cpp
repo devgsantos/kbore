@@ -1,4 +1,5 @@
 #include "nstv/app.hpp"
+#include "nstv/i18n.hpp"
 #include "nstv/log.hpp"
 #include <algorithm>
 #include <set>
@@ -108,12 +109,12 @@ std::string formatEpgOffsetMinutes(int minutes) {
 
 std::string playbackSleepBehaviorLabel(PlaybackSleepBehavior behavior) {
   switch (behavior) {
-    case PlaybackSleepBehavior::SystemDefault: return "System default";
-    case PlaybackSleepBehavior::DockedOnly: return "Docked only";
-    case PlaybackSleepBehavior::AlwaysPrevent: return "Always prevent";
+    case PlaybackSleepBehavior::SystemDefault: return tr("System default");
+    case PlaybackSleepBehavior::DockedOnly: return tr("Docked only");
+    case PlaybackSleepBehavior::AlwaysPrevent: return tr("Always prevent");
   }
 
-  return "Docked only";
+  return tr("Docked only");
 }
 
 PlaybackSleepBehavior nextPlaybackSleepBehavior(PlaybackSleepBehavior behavior, int direction) {
@@ -131,27 +132,27 @@ PlaybackSleepBehavior nextPlaybackSleepBehavior(PlaybackSleepBehavior behavior, 
 
 std::string formatMinutesOption(int minutes) {
   if (minutes <= 0) {
-    return "Off";
+    return tr("Off");
   }
 
   if (minutes % 60 == 0) {
     const int hours = minutes / 60;
-    return std::to_string(hours) + (hours == 1 ? " hour" : " hours");
+    return std::to_string(hours) + (hours == 1 ? tr(" hour") : tr(" hours"));
   }
 
-  return std::to_string(minutes) + " minutes";
+  return std::to_string(minutes) + tr(" minutes");
 }
 
 std::string formatHoursOption(int hours) {
   if (hours <= 0) {
-    return "Cache only";
+    return tr("Cache only");
   }
 
   if (hours == 1) {
-    return "1 hour";
+    return tr("1 hour");
   }
 
-  return std::to_string(hours) + " hours";
+  return std::to_string(hours) + tr(" hours");
 }
 
 bool isNetworkStreamUrl(const std::string &url) {
@@ -327,10 +328,10 @@ const char *parentalTypeIcon(StreamType type) {
 
 const char *parentalTypeTitle(StreamType type) {
   switch (type) {
-    case StreamType::Movies: return "Movies";
-    case StreamType::Series: return "Series";
-    case StreamType::Radio: return "Radio";
-    default: return "Live TV";
+    case StreamType::Movies: return tr("Movies");
+    case StreamType::Series: return tr("Series");
+    case StreamType::Radio: return tr("Radio");
+    default: return tr("Live TV");
   }
 }
 
@@ -379,26 +380,12 @@ std::string digitsOnly(std::string value, std::size_t maxLen = 8) {
 
 std::string parentalRuleLabel(ParentalRule rule) {
   switch (rule) {
-    case ParentalRule::Hidden: return "Hide";
-    case ParentalRule::Locked: return "Lock";
-    case ParentalRule::None: return "Unlock";
+    case ParentalRule::Hidden: return tr("Hide");
+    case ParentalRule::Locked: return tr("Lock");
+    case ParentalRule::None: return tr("Unlock");
   }
 
-  return "Unlock";
-}
-
-std::string languageLabel(const std::string &language) {
-  if (language == "pt-BR" || language == "pt") return "Portuguese";
-  if (language == "es") return "Spanish";
-  return "English";
-}
-
-std::string nextLanguage(const std::string &language, int direction) {
-  std::vector<std::string> values{"en", "pt-BR", "es"};
-  auto it = std::find(values.begin(), values.end(), language);
-  int index = it == values.end() ? 0 : static_cast<int>(std::distance(values.begin(), it));
-  index = (index + direction + static_cast<int>(values.size())) % static_cast<int>(values.size());
-  return values[static_cast<std::size_t>(index)];
+  return tr("Unlock");
 }
 
 std::string formatSecondsClock(long long ms) {
@@ -1629,6 +1616,7 @@ App::App() : api_(loadConfig()), player_(createPlayerBackend()) {
   splashVisible_ = true;
 
   state_.config = loadConfig();
+  setUiLanguage(state_.config.uiLanguage);
   api_ = ParserApiClient(state_.config);
   loadFavoritesForActivePlaylist();
 
@@ -1640,11 +1628,11 @@ App::App() : api_(loadConfig()), player_(createPlayerBackend()) {
   } else if (loadManifest(state_.manifest) && (!state_.manifest.nodes.empty() || !state_.manifest.types.empty())) {
     state_.hasManifest = true;
     state_.message =
-      "Loaded cached manifest: " +
+      tr("Loaded cached manifest: ") +
       std::to_string(state_.manifest.totalChannels) +
-      " channels";
+      tr(" channels");
   } else {
-    state_.message = "Press + to add an M3U or Xtream playlist";
+    state_.message = tr("Press + to add an M3U or Xtream playlist");
   }
 
   startChannelWorker();
@@ -2178,7 +2166,7 @@ void App::handlePlayerTouchTap(int x, int y) {
   if (vod && y >= 670 && x >= 188 && x <= 1092 && player_->durationMs() > 0) {
     const int64_t target = (static_cast<int64_t>(x - 188) * player_->durationMs()) / (1092 - 188);
     if (player_->seekToMs(target)) {
-      state_.message = "Playback position changed";
+      state_.message = tr("Playback position changed");
     }
     return;
   }
@@ -2266,7 +2254,7 @@ void App::handle(Button button) {
         gfx_.resumeAfterNativeVideo();
 
         state_.screen = ScreenId::Dashboard;
-        state_.message = "Playback stopped";
+        state_.message = tr("Playback stopped");
         state_.playerStarted = false;
         state_.playerFrameSeen = false;
         state_.playerLoading = false;
@@ -2282,7 +2270,7 @@ void App::handle(Button button) {
         state_.lastPlaybackInputMs = now;
         if (platformIsDockedMode() && state_.config.dockedSleepTimerMinutes > 0) {
           state_.playbackStartedAtMs = now;
-          state_.message = "Sleep timer reset";
+          state_.message = tr("Sleep timer reset");
         }
       }
 
@@ -2301,23 +2289,23 @@ void App::handle(Button button) {
       if (button == Button::Select) {
         if (player_) {
           player_->togglePause();
-          state_.message = player_->isPaused() ? "Playback paused" : "Playback resumed";
+          state_.message = player_->isPaused() ? tr("Playback paused") : tr("Playback resumed");
         }
       } else if (isVod && button == Button::ShoulderLeft) {
         if (player_->seekByMs(-30000)) {
-          state_.message = "Rewind 30 seconds";
+          state_.message = tr("Rewind 30 seconds");
         }
       } else if (isVod && button == Button::ShoulderRight) {
         if (player_->seekByMs(30000)) {
-          state_.message = "Forward 30 seconds";
+          state_.message = tr("Forward 30 seconds");
         }
       } else if (isVod && button == Button::Left) {
         if (player_->seekByMs(-10000)) {
-          state_.message = "Rewind 10 seconds";
+          state_.message = tr("Rewind 10 seconds");
         }
       } else if (isVod && button == Button::Right) {
         if (player_->seekByMs(10000)) {
-          state_.message = "Forward 10 seconds";
+          state_.message = tr("Forward 10 seconds");
         }
       }
       break;
@@ -2389,7 +2377,7 @@ void App::handle(Button button) {
           } else if (index >= 0 && index < static_cast<int>(state_.config.playlists.size())) {
             state_.pendingDeletePlaylist = index;
             state_.pendingDeleteAtMs = now;
-            state_.message = "Press X again to delete " + state_.config.playlists[static_cast<std::size_t>(index)].name;
+            state_.message = tr("Press X again to delete ") + state_.config.playlists[static_cast<std::size_t>(index)].name;
           }
         }
         break;
@@ -2417,7 +2405,7 @@ void App::handle(Button button) {
         if (state_.selectedSettingsOption == 0) {
           const PlaylistConfig *active = activePlaylist();
           if (!active) {
-            state_.message = "No active playlist";
+            state_.message = tr("No active playlist");
             break;
           }
 
@@ -2438,7 +2426,7 @@ void App::handle(Button button) {
             setRuntimeEpgOffsetMinutes(playlist.epgOffsetMinutes);
             state_.epgByChannel.clear();
             state_.currentEpgAvailable = false;
-            state_.message = "EPG offset: " + formatEpgOffsetMinutes(playlist.epgOffsetMinutes);
+            state_.message = tr("EPG offset: ") + formatEpgOffsetMinutes(playlist.epgOffsetMinutes);
             loadVisibleEpgForChannelList();
             loadSelectedEpg(false, false);
             break;
@@ -2448,26 +2436,26 @@ void App::handle(Button button) {
             ? PlaybackSleepBehavior::DockedOnly
             : nextPlaybackSleepBehavior(state_.config.playbackSleepBehavior, direction);
           saveConfig(state_.config);
-          state_.message = "Playback sleep: " + playbackSleepBehaviorLabel(state_.config.playbackSleepBehavior);
+          state_.message = tr("Playback sleep: ") + playbackSleepBehaviorLabel(state_.config.playbackSleepBehavior);
           applyPlaybackSleepPolicy();
         } else if (state_.selectedSettingsOption == 2) {
           state_.config.dockedSleepTimerMinutes = button == Button::FavoriteToggle
             ? 0
             : nextOptionValue(state_.config.dockedSleepTimerMinutes, std::vector<int>{0, 30, 60, 120}, direction);
           saveConfig(state_.config);
-          state_.message = "Docked sleep timer: " + formatMinutesOption(state_.config.dockedSleepTimerMinutes);
+          state_.message = tr("Docked sleep timer: ") + formatMinutesOption(state_.config.dockedSleepTimerMinutes);
         } else if (state_.selectedSettingsOption == 3) {
           state_.config.batterySleepTimeoutMinutes = button == Button::FavoriteToggle
             ? 10
             : nextOptionValue(state_.config.batterySleepTimeoutMinutes, std::vector<int>{5, 10, 15, 30}, direction);
           saveConfig(state_.config);
-          state_.message = "Battery warning estimate: " + std::to_string(state_.config.batterySleepTimeoutMinutes) + " minutes";
+          state_.message = tr("Battery warning estimate: ") + std::to_string(state_.config.batterySleepTimeoutMinutes) + tr(" minutes");
         } else if (state_.selectedSettingsOption == 4) {
           state_.config.sleepWarningSeconds = button == Button::FavoriteToggle
             ? 60
             : nextOptionValue(state_.config.sleepWarningSeconds, std::vector<int>{30, 60, 120}, direction);
           saveConfig(state_.config);
-          state_.message = "Sleep warning lead: " + std::to_string(state_.config.sleepWarningSeconds) + " seconds";
+          state_.message = tr("Sleep warning lead: ") + std::to_string(state_.config.sleepWarningSeconds) + tr(" seconds");
         } else if (state_.selectedSettingsOption == 5) {
           if (button == Button::Select) {
             state_.screen = ScreenId::Parental;
@@ -2475,25 +2463,27 @@ void App::handle(Button button) {
             state_.selectedParentalCategory = 0;
             break;
           }
-          state_.message = "Press A to open parental controls";
+          state_.message = tr("Press A to open parental controls");
         } else if (state_.selectedSettingsOption == 6) {
           state_.config.manifestRefreshHours = button == Button::FavoriteToggle
             ? 24
             : nextOptionValue(state_.config.manifestRefreshHours, std::vector<int>{0, 6, 12, 24, 48, 72}, direction);
           saveConfig(state_.config);
-          state_.message = "Manifest refresh: " + formatHoursOption(state_.config.manifestRefreshHours);
+          state_.message = tr("Manifest refresh: ") + formatHoursOption(state_.config.manifestRefreshHours);
         } else if (state_.selectedSettingsOption == 7) {
           state_.config.epgRefreshHours = button == Button::FavoriteToggle
             ? 12
             : nextOptionValue(state_.config.epgRefreshHours, std::vector<int>{0, 3, 6, 12, 24}, direction);
           saveConfig(state_.config);
-          state_.message = "EPG refresh: " + formatHoursOption(state_.config.epgRefreshHours);
+          state_.message = tr("EPG refresh: ") + formatHoursOption(state_.config.epgRefreshHours);
         } else if (state_.selectedSettingsOption == 8) {
+          // Y returns to "follow the console language".
           state_.config.uiLanguage = button == Button::FavoriteToggle
-            ? "en"
-            : nextLanguage(state_.config.uiLanguage, direction);
+            ? std::string()
+            : nextUiLanguage(state_.config.uiLanguage, direction);
+          setUiLanguage(state_.config.uiLanguage);
           saveConfig(state_.config);
-          state_.message = "Language: " + languageLabel(state_.config.uiLanguage);
+          state_.message = tr("Language: ") + uiLanguageLabel(uiLanguage());
         }
       }
       break;
@@ -2526,8 +2516,8 @@ void App::handleDashboard(Button button) {
   if (button == Button::Favorite) {
     state_.channelGridView = !state_.channelGridView;
     state_.message = state_.channelGridView
-      ? "Grid view enabled (X)"
-      : "List view enabled (X)";
+      ? tr("Grid view enabled (X)")
+      : tr("List view enabled (X)");
     std::printf("[KBORE][INPUT] X toggled dashboard item view: %s\n", state_.channelGridView ? "grid" : "list");
     normalizeIndexes();
     loadVisibleEpgForChannelList();
@@ -2577,7 +2567,7 @@ void App::handleDashboard(Button button) {
         *selected,
         count
       );
-      state_.message = std::string(button == Button::ShoulderRight ? "Skipped +10" : "Skipped -10");
+      state_.message = std::string(button == Button::ShoulderRight ? tr("Skipped +10") : tr("Skipped -10"));
     }
 
     normalizeIndexes();
@@ -2745,7 +2735,7 @@ void App::handleDashboard(Button button) {
         : selectedCurrentNode();
 
       if (!node || node->url.empty()) {
-        state_.message = "Only playable items can be favorited";
+        state_.message = tr("Only playable items can be favorited");
         return;
       }
 
@@ -2810,7 +2800,7 @@ void App::handleDashboard(Button button) {
           return;
         }
 
-        state_.message = "Empty folder";
+        state_.message = tr("Empty folder");
         return;
       }
 
@@ -2866,7 +2856,7 @@ void App::handleDashboard(Button button) {
           return;
         }
 
-        state_.message = "Empty folder";
+        state_.message = tr("Empty folder");
         return;
       }
     }
@@ -3003,7 +2993,7 @@ void App::handleDashboard(Button button) {
   if (button == Button::FavoriteToggle) {
     const Channel *channel = selectedChannelPtr();
     if (!channel) {
-      state_.message = "Only playable items can be favorited";
+      state_.message = tr("Only playable items can be favorited");
       return;
     }
     toggleFavorite(*channel);
@@ -3099,7 +3089,7 @@ void App::handleParental(Button button) {
   }
 
   if (categories.empty()) {
-    state_.message = "No categories in this stream type";
+    state_.message = tr("No categories in this stream type");
     return;
   }
 
@@ -3110,7 +3100,7 @@ void App::handleParental(Button button) {
   );
   const Category &category = categories[static_cast<std::size_t>(index)];
 
-  if (!verifyParentalPin("Parental PIN for " + Graphics::fitText(category.name, 24), 3)) {
+  if (!verifyParentalPin(tr("Parental PIN for ") + Graphics::fitText(category.name, 24), 3)) {
     return;
   }
 
@@ -3146,7 +3136,7 @@ std::string App::activePlaylistName() const {
   const PlaylistConfig *playlist = activePlaylist();
 
   if (!playlist) {
-    return "ADD LIST";
+    return tr("ADD LIST");
   }
 
   if (!playlist->name.empty()) {
@@ -3186,9 +3176,9 @@ bool App::loadCachedPlaylist(const PlaylistConfig &playlist) {
   normalizeIndexes();
 
   state_.message =
-    "Loaded cached manifest: " +
+    tr("Loaded cached manifest: ") +
     std::to_string(state_.manifest.totalChannels > 0 ? state_.manifest.totalChannels : state_.manifest.totalItems) +
-    " items";
+    tr(" items");
 
   return true;
 }
@@ -3229,7 +3219,7 @@ void App::startPlaylistLoad(const PlaylistConfig &playlist, bool forceRefresh) {
     std::lock_guard<std::mutex> lock(playlistLoadMutex_);
 
     if (playlistLoadActive_) {
-      state_.message = "Playlist is already loading. Please wait.";
+      state_.message = tr("Playlist is already loading. Please wait.");
       return;
     }
   }
@@ -3239,8 +3229,8 @@ void App::startPlaylistLoad(const PlaylistConfig &playlist, bool forceRefresh) {
   }
 
   state_.loading = true;
-  state_.loadingMessage = "Loading playlist...";
-  state_.message = "Loading " + playlist.name + "...";
+  state_.loadingMessage = tr("Loading playlist...");
+  state_.message = tr("Loading ") + playlist.name + "...";
 
   {
     std::lock_guard<std::mutex> lock(playlistLoadMutex_);
@@ -3250,7 +3240,7 @@ void App::startPlaylistLoad(const PlaylistConfig &playlist, bool forceRefresh) {
     playlistLoadForceRefresh_ = forceRefresh;
     playlistLoadPlaylist_ = playlist;
     playlistLoadManifest_ = Manifest{};
-    playlistLoadMessage_ = "Loading playlist...";
+    playlistLoadMessage_ = tr("Loading playlist...");
     playlistLoadError_.clear();
   }
 
@@ -3267,7 +3257,7 @@ void App::startPlaylistLoad(const PlaylistConfig &playlist, bool forceRefresh) {
 
       const bool cacheIsFresh = playlistManifestCacheFresh(playlist.id, config.manifestRefreshHours);
       if (!forceRefresh && cacheIsFresh) {
-        setStatus("Loading cached manifest...");
+        setStatus(tr("Loading cached manifest..."));
 
         if (loadManifestForPlaylist(manifest, playlist.id) &&
             manifest.id == playlist.id &&
@@ -3281,24 +3271,24 @@ void App::startPlaylistLoad(const PlaylistConfig &playlist, bool forceRefresh) {
           playlistLoadManifest_ = std::move(manifest);
           playlistLoadSuccess_ = true;
           playlistLoadDone_ = true;
-          playlistLoadMessage_ = "Preparing interface...";
+          playlistLoadMessage_ = tr("Preparing interface...");
           return;
         }
       } else if (!forceRefresh) {
-        setStatus("Refreshing stale manifest cache...");
+        setStatus(tr("Refreshing stale manifest cache..."));
       }
 
       const std::string sourceUrl = playlist.sourceUrl();
 
       if (config.parserApiBaseUrl.empty()) {
-        throw std::runtime_error("Internal parser API base URL is empty");
+        throw std::runtime_error(tr("Internal parser API base URL is empty"));
       }
 
       if (sourceUrl.empty()) {
-        throw std::runtime_error("Playlist URL/source is empty");
+        throw std::runtime_error(tr("Playlist URL/source is empty"));
       }
 
-      setStatus("Downloading manifest...");
+      setStatus(tr("Downloading manifest..."));
 
       ParserApiClient api(config, setStatus);
       ManifestLoadResult loadResult;
@@ -3309,7 +3299,7 @@ void App::startPlaylistLoad(const PlaylistConfig &playlist, bool forceRefresh) {
         loadResult = api.loadM3uManifestWithCacheText(sourceUrl);
       }
 
-      setStatus("Preparing manifest...");
+      setStatus(tr("Preparing manifest..."));
 
       Manifest imported = std::move(loadResult.manifest);
       imported.id = playlist.id;
@@ -3318,25 +3308,25 @@ void App::startPlaylistLoad(const PlaylistConfig &playlist, bool forceRefresh) {
       imported.provider = playlist.provider;
 
       if (imported.nodes.empty() && imported.types.empty()) {
-        throw std::runtime_error("Parser returned an empty manifest");
+        throw std::runtime_error(tr("Parser returned an empty manifest"));
       }
 
-      setStatus("Saving manifest...");
+      setStatus(tr("Saving manifest..."));
       saveManifestForPlaylist(imported, playlist.id);
 
-      setStatus("Preparing interface...");
+      setStatus(tr("Preparing interface..."));
 
       std::lock_guard<std::mutex> lock(playlistLoadMutex_);
       playlistLoadManifest_ = std::move(imported);
       playlistLoadSuccess_ = true;
       playlistLoadDone_ = true;
-      playlistLoadMessage_ = "Preparing interface...";
+      playlistLoadMessage_ = tr("Preparing interface...");
     } catch (const std::exception &ex) {
       std::lock_guard<std::mutex> lock(playlistLoadMutex_);
       playlistLoadSuccess_ = false;
       playlistLoadDone_ = true;
       playlistLoadError_ = ex.what();
-      playlistLoadMessage_ = "Failed";
+      playlistLoadMessage_ = tr("Failed");
     }
   });
 }
@@ -3377,7 +3367,7 @@ void App::updatePlaylistLoad() {
 
   if (!done) {
     state_.loading = true;
-    state_.loadingMessage = message.empty() ? "Loading playlist..." : message;
+    state_.loadingMessage = message.empty() ? tr("Loading playlist...") : message;
     state_.message = state_.loadingMessage;
     return;
   }
@@ -3404,7 +3394,7 @@ void App::updatePlaylistLoad() {
     state_.hasManifest = false;
     resetLoadedChannels();
     openSettingsScreen(kSectionPlaylists, true);
-    state_.message = "Failed to load stream data. Check the playlist info and add it again.";
+    state_.message = tr("Failed to load stream data. Check the playlist info and add it again.");
 
     if (!error.empty()) {
       std::printf("[KBORE] playlist load failed: %s\n", error.c_str());
@@ -3433,11 +3423,11 @@ void App::updatePlaylistLoad() {
   // The per-playlist cache is the source of truth for large dynamic manifests.
   // Avoid doing another large write here.
   state_.message =
-    "Loaded " +
+    tr("Loaded ") +
     playlist.name +
     ": " +
     std::to_string(state_.manifest.totalChannels > 0 ? state_.manifest.totalChannels : state_.manifest.totalItems) +
-    " items";
+    tr(" items");
 }
 
 void App::updateCacheSave() {
@@ -3473,7 +3463,7 @@ void App::updateCacheSave() {
     */
     if (!state_.loading && state_.screen == ScreenId::Dashboard && total > 0) {
       std::ostringstream message;
-      message << "Saving playlist cache... " << (written / 1024) << " / " << (total / 1024) << " KB";
+      message << tr("Saving playlist cache... ") << (written / 1024) << " / " << (total / 1024) << " KB";
       state_.message = message.str();
     }
 
@@ -3497,8 +3487,8 @@ void App::updateCacheSave() {
 
   if (!state_.loading && state_.screen == ScreenId::Dashboard) {
     state_.message = success
-      ? "Playlist cache saved"
-      : "Playlist cache save failed";
+      ? tr("Playlist cache saved")
+      : tr("Playlist cache save failed");
   }
 
   if (!success && !error.empty()) {
@@ -3515,21 +3505,21 @@ bool App::cacheSaveActive() const {
 
 
 void App::addM3uPlaylist() {
-  std::string name = trimText(requestTextInput("Playlist name", "M3U", 80));
+  std::string name = trimText(requestTextInput(tr("Playlist name"), "M3U", 80));
 
   if (name.empty()) {
-    state_.message = "Playlist name is required";
+    state_.message = tr("Playlist name is required");
     return;
   }
 
-  std::string url = trimText(requestTextInput("M3U URL", "", 900));
+  std::string url = trimText(requestTextInput(tr("M3U URL"), "", 900));
 
   if (url.empty()) {
-    state_.message = "M3U URL is required";
+    state_.message = tr("M3U URL is required");
     return;
   }
 
-  std::string epgUrl = trimText(requestTextInput("Optional EPG URL", "", 900));
+  std::string epgUrl = trimText(requestTextInput(tr("Optional EPG URL"), "", 900));
 
   PlaylistConfig playlist;
   playlist.id = safePlaylistId(name, Provider::M3u);
@@ -3543,7 +3533,7 @@ void App::addM3uPlaylist() {
   state_.config.defaultPlaylistUrl = playlist.m3uUrl;
 
   if (!saveConfig(state_.config)) {
-    state_.message = "Could not save config.json";
+    state_.message = tr("Could not save config.json");
     return;
   }
 
@@ -3551,31 +3541,31 @@ void App::addM3uPlaylist() {
 }
 
 void App::addXtreamPlaylist() {
-  std::string name = trimText(requestTextInput("Playlist name", "Xtream", 80));
+  std::string name = trimText(requestTextInput(tr("Playlist name"), "Xtream", 80));
 
   if (name.empty()) {
-    state_.message = "Playlist name is required";
+    state_.message = tr("Playlist name is required");
     return;
   }
 
-  std::string server = trimTrailingSlashLocal(trimText(requestTextInput("Xtream server URL", "http://", 500)));
+  std::string server = trimTrailingSlashLocal(trimText(requestTextInput(tr("Xtream server URL"), "http://", 500)));
 
   if (server.empty() || server == "http://" || server == "https://") {
-    state_.message = "Xtream server URL is required";
+    state_.message = tr("Xtream server URL is required");
     return;
   }
 
-  std::string username = trimText(requestTextInput("Xtream username", "", 180));
+  std::string username = trimText(requestTextInput(tr("Xtream username"), "", 180));
 
   if (username.empty()) {
-    state_.message = "Xtream username is required";
+    state_.message = tr("Xtream username is required");
     return;
   }
 
-  std::string password = trimText(requestTextInput("Xtream password", "", 180));
+  std::string password = trimText(requestTextInput(tr("Xtream password"), "", 180));
 
   if (password.empty()) {
-    state_.message = "Xtream password is required";
+    state_.message = tr("Xtream password is required");
     return;
   }
 
@@ -3592,7 +3582,7 @@ void App::addXtreamPlaylist() {
   state_.config.defaultXtreamUrl = playlist.sourceUrl();
 
   if (!saveConfig(state_.config)) {
-    state_.message = "Could not save config.json";
+    state_.message = tr("Could not save config.json");
     return;
   }
 
@@ -3627,11 +3617,11 @@ void App::deletePlaylist(int index) {
     state_.hasManifest = false;
     state_.manifest = Manifest{};
     resetLoadedChannels();
-    state_.message = "Playlist deleted. Add a new list to continue.";
+    state_.message = tr("Playlist deleted. Add a new list to continue.");
     return;
   }
 
-  state_.message = "Playlist deleted: " + removed.name;
+  state_.message = tr("Playlist deleted: ") + removed.name;
 
   const PlaylistConfig *playlist = activePlaylist();
   setRuntimeEpgOffsetMinutes(playlist ? playlist->epgOffsetMinutes : 0);
@@ -3654,12 +3644,12 @@ void App::loadCategory(bool append) {
     const Category *category = selectedCategoryPtr();
 
     if (!category) {
-      state_.message = "No category selected";
+      state_.message = tr("No category selected");
       return;
     }
 
     if (!state_.hasManifest) {
-      state_.message = "No playlist loaded";
+      state_.message = tr("No playlist loaded");
       return;
     }
 
@@ -3673,8 +3663,8 @@ void App::loadCategory(bool append) {
       state_.channelListLoadingKey.clear();
       state_.selectedChannel = std::clamp(state_.selectedChannel, 0, std::max(0, static_cast<int>(state_.loadedChannels.size()) - 1));
       state_.message = state_.loadedChannels.empty()
-        ? "No favorites yet. Select an item and press Y."
-        : "Loaded favorites";
+        ? tr("No favorites yet. Select an item and press Y.")
+        : tr("Loaded favorites");
       loadVisibleEpgForChannelList();
       loadSelectedEpg(false, false);
       return;
@@ -3748,8 +3738,8 @@ void App::loadCategory(bool append) {
       state_.channelListLoadingKey = key;
 
       state_.message = append
-        ? "Loading more channels in background..."
-        : "Loading channels in background...";
+        ? tr("Loading more channels in background...")
+        : tr("Loading channels in background...");
 
       if (queued) {
         channelCv_.notify_one();
@@ -3757,8 +3747,8 @@ void App::loadCategory(bool append) {
       return;
     } else {
       state_.message = append
-        ? "Loading more channels from cache..."
-        : "Loading channels from cache...";
+        ? tr("Loading more channels from cache...")
+        : tr("Loading channels from cache...");
     }
 
     if (append) {
@@ -3789,8 +3779,8 @@ void App::loadCategory(bool append) {
     state_.message =
       std::to_string(state_.loadedChannels.size()) + "/" +
       std::to_string(result.totalChannels) +
-      " channels loaded from " + origin +
-      ", page " + std::to_string(result.page) +
+      tr(" channels loaded from ") + origin +
+      tr(", page ") + std::to_string(result.page) +
       "/" + std::to_string(result.totalPages);
     } catch (const std::exception &ex) {
       std::printf("[KBORE] loadCategory failed: %s\n", ex.what());
@@ -3815,7 +3805,7 @@ void App::loadCategory(bool append) {
 
       state_.screen = ScreenId::Dashboard;
       state_.focus = FocusColumn::Categories;
-      state_.message = "Failed to load channels for this category.";
+      state_.message = tr("Failed to load channels for this category.");
     }
 }
 
@@ -3934,8 +3924,8 @@ void App::drainFinishedChannelLoads() {
         state_.focus = FocusColumn::Categories;
       }
       state_.message = result.append
-        ? "Failed to load more channels."
-        : "Failed to load channels for this category.";
+        ? tr("Failed to load more channels.")
+        : tr("Failed to load channels for this category.");
       continue;
     }
 
@@ -3965,7 +3955,7 @@ void App::drainFinishedChannelLoads() {
     state_.message =
       std::to_string(state_.loadedChannels.size()) + "/" +
       std::to_string(result.pageData.totalChannels) +
-      " channels loaded from API, page " +
+      tr(" channels loaded from API, page ") +
       std::to_string(result.pageData.page) +
       "/" + std::to_string(result.pageData.totalPages);
   }
@@ -4400,7 +4390,7 @@ void App::requestVodDetailsForChannel(const Channel &channel) {
   job.provider = state_.manifest.provider;
   job.channel = channel;
   job.key = key;
-  job.language = state_.config.uiLanguage.empty() ? "pt-BR" : state_.config.uiLanguage;
+  job.language = uiLanguage();
 
   {
     std::lock_guard<std::mutex> lock(vodDetailsMutex_);
@@ -4494,19 +4484,19 @@ bool App::epgProgressForChannel(const Channel &channel, float &progress) const {
 
 std::string App::epgLineForChannel(const Channel &channel) const {
   if (channel.type != StreamType::Live) {
-    return "EPG not applicable";
+    return tr("EPG not applicable");
   }
 
   const std::string key = channelEpgKey(channel);
   const EpgPage *page = cachedEpgForChannel(channel);
 
   if (!page || page->programs.empty()) {
-    return key == state_.currentEpgKey ? "EPG unavailable" : "EPG not loaded";
+    return key == state_.currentEpgKey ? tr("EPG unavailable") : tr("EPG not loaded");
   }
 
   const EpgProgramMatch match = currentProgramMatch(*page, &channel);
   if (match.index < 0) {
-    return "EPG unavailable";
+    return tr("EPG unavailable");
   }
 
   const EpgProgram &program = page->programs[static_cast<std::size_t>(match.index)];
@@ -4521,25 +4511,25 @@ std::string App::epgLineForChannel(const Channel &channel) const {
 
 std::string App::epgNowNextLine(const Channel &channel) const {
   if (channel.type != StreamType::Live) {
-    return "EPG is available only for live channels";
+    return tr("EPG is available only for live channels");
   }
 
   const EpgPage *cachedPage = cachedEpgForChannel(channel);
 
   if (!cachedPage || cachedPage->programs.empty()) {
-    return "EPG unavailable for this channel";
+    return tr("EPG unavailable for this channel");
   }
 
   const EpgPage &page = *cachedPage;
   const EpgProgramMatch nowMatch = currentProgramMatch(page, &channel);
   if (nowMatch.index < 0) {
-    return "EPG unavailable for this channel";
+    return tr("EPG unavailable for this channel");
   }
 
   const int nowIndex = nowMatch.index;
   const EpgProgram &now = page.programs[static_cast<std::size_t>(nowIndex)];
 
-  std::string line = "NOW ";
+  std::string line = tr("NOW ");
   const std::string nowRange = formatEpgRange(now, nowMatch.interpretation);
   if (!nowRange.empty()) {
     line += nowRange + " ";
@@ -4549,7 +4539,7 @@ std::string App::epgNowNextLine(const Channel &channel) const {
   const int nextIndex = nextProgramIndexAfter(page, nowIndex, &channel);
   if (nextIndex >= 0) {
     const EpgProgram &next = page.programs[static_cast<std::size_t>(nextIndex)];
-    line += "\nNEXT ";
+    line += tr("\nNEXT ");
     const std::string nextRange = formatEpgRange(next, nowMatch.interpretation);
     if (!nextRange.empty()) {
       line += nextRange + " ";
@@ -4576,7 +4566,7 @@ void App::playSelectedChannel() {
       applyNodeSelection(selection);
     } else if (!state_.loadedChannels.empty()) {
       resetLoadedChannels();
-      state_.message = "Selected result is not in the loaded node tree";
+      state_.message = tr("Selected result is not in the loaded node tree");
     }
   }
 
@@ -4608,7 +4598,7 @@ void App::openChannel(const Channel &channel) {
   loadEpgForChannels(std::vector<Channel>{channel});
 
   state_.screen = ScreenId::Player;
-  state_.message = "Loading stream";
+  state_.message = tr("Loading stream");
   state_.playerStarted = false;
   state_.playerFrameSeen = false;
   state_.playerLoading = true;
@@ -4638,14 +4628,14 @@ void App::streamProbeLoop(std::string url) {
   // pendingPlayer_ is owned by this thread until streamProbeState_ leaves Running.
   const bool connected = pendingPlayer_ && pendingPlayer_->openInput(url);
   if (!connected) {
-    std::string error = pendingPlayer_ ? pendingPlayer_->error() : "Player backend not available";
+    std::string error = pendingPlayer_ ? pendingPlayer_->error() : tr("Player backend not available");
     const bool timeout = error.find("timed out") != std::string::npos || error.find("Timeout") != std::string::npos;
     const bool refused = error.find("refused") != std::string::npos || error.find("unreachable") != std::string::npos;
     const bool httpClientError = error.find("4XX") != std::string::npos || error.find("403") != std::string::npos ||
       error.find("404") != std::string::npos || error.find("401") != std::string::npos;
-    std::string friendly = timeout ? "Server did not respond (timeout)"
-      : refused ? "Could not connect to the server"
-      : httpClientError ? "Access denied or stream not found"
+    std::string friendly = timeout ? tr("Server did not respond (timeout)")
+      : refused ? tr("Could not connect to the server")
+      : httpClientError ? tr("Access denied or stream not found")
       : error;
     {
       std::lock_guard<std::mutex> lock(streamProbeMutex_);
@@ -4669,7 +4659,7 @@ void App::startStreamProbe(const Channel &channel, int attempt) {
     // A cancelled connection is still finishing (it cannot be interrupted); start this one as soon
     // as it returns, from updateStreamProbe(). The UI stays responsive meanwhile.
     streamProbeQueued_ = true;
-    state_.message = "Connecting";
+    state_.message = tr("Connecting");
     return;
   }
 
@@ -4679,7 +4669,7 @@ void App::startStreamProbe(const Channel &channel, int attempt) {
   pendingPlayer_->setOverlayVisible(true);
   streamProbeState_ = StreamProbeState::Running;
   imageCache_.setPaused(true);  // Leave the network to the stream while it connects.
-  state_.message = attempt > 1 ? "Retrying connection" : "Connecting";
+  state_.message = attempt > 1 ? tr("Retrying connection") : tr("Connecting");
   logLinef("[KBORE][PLAYBACK][CONNECT] connecting name='%s' attempt=%d", channel.name.c_str(), attempt);
   streamProbeThread_ = std::thread(&App::streamProbeLoop, this, channel.url);
 }
@@ -4762,7 +4752,7 @@ void App::updateStreamProbe() {
   if (retryable && streamProbeAttempt_ < kStreamProbeMaxAttempts) {
     // One automatic retry. Wait a few seconds: the provider dropped connections opened in a rush.
     streamProbeRetryAtMs_ = nowMs() + 3000;
-    state_.message = "Retrying connection";
+    state_.message = tr("Retrying connection");
     logLinef("[KBORE][PLAYBACK][CONNECT] attempt %d failed ('%s'); retrying in 3 s", streamProbeAttempt_, detail.c_str());
     return;
   }
@@ -4774,7 +4764,7 @@ void App::updateStreamProbe() {
     detail.c_str()
   );
   streamProbeAttempt_ = 0;
-  state_.message = "Failed to load stream";
+  state_.message = tr("Failed to load stream");
   state_.playerStarted = false;
   state_.playerLoading = false;
   state_.playerLoadFailed = true;
@@ -4817,13 +4807,13 @@ void App::finishNativePlaybackResult(const Channel &channel, bool opened) {
       gfx_.resumeAfterNativeVideo();
     }
 
-    state_.message = "Playing: " + channel.name;
+    state_.message = tr("Playing: ") + channel.name;
     state_.playerStarted = true;
     state_.playerLoading = false;
     state_.playerLoadFailed = false;
     state_.playerErrorMessage.clear();
   } else {
-    const std::string openError = player_ ? player_->error() : "Player backend not available";
+    const std::string openError = player_ ? player_->error() : tr("Player backend not available");
 
     logLinef(
       "[KBORE][PLAYBACK] failed to load %s stream name='%s' error='%s' url=%s",
@@ -4832,7 +4822,7 @@ void App::finishNativePlaybackResult(const Channel &channel, bool opened) {
       openError.c_str(),
       channel.url.c_str()
     );
-    state_.message = "Failed to load stream";
+    state_.message = tr("Failed to load stream");
     state_.playerStarted = false;
     state_.playerLoading = false;
     state_.playerLoadFailed = true;
@@ -4900,7 +4890,7 @@ void App::applyPlaybackSleepPolicy() {
 
       gfx_.resumeAfterNativeVideo();
       state_.screen = ScreenId::Dashboard;
-      state_.message = "Sleep timer ended";
+      state_.message = tr("Sleep timer ended");
       state_.playerStarted = false;
       state_.playerFrameSeen = false;
       state_.playerLoading = false;
@@ -4938,9 +4928,9 @@ std::string App::playbackSleepWarningText(bool compact) const {
     if (remainingMs <= warningMs) {
       const std::string clock = formatSecondsClock(remainingMs);
       if (compact) {
-        return "Sleep timer ending soon - Playback stops in ~" + clock + " - Press any button to keep watching";
+        return tr("Sleep timer ending soon - Playback stops in ~") + clock + tr(" - Press any button to keep watching");
       }
-      return "Sleep timer ending soon\nPlayback stops in ~" + clock + "\nPress any button to keep watching";
+      return tr("Sleep timer ending soon\nPlayback stops in ~") + clock + tr("\nPress any button to keep watching");
     }
   }
 
@@ -4952,9 +4942,9 @@ std::string App::playbackSleepWarningText(bool compact) const {
     if (remainingMs <= warningMs) {
       const std::string clock = formatSecondsClock(remainingMs);
       if (compact) {
-        return "Console may sleep soon - Auto sleep in ~" + clock + " - Press any button to keep watching";
+        return tr("Console may sleep soon - Auto sleep in ~") + clock + tr(" - Press any button to keep watching");
       }
-      return "Console may sleep soon\nAuto sleep in ~" + clock + "\nPress any button to keep watching";
+      return tr("Console may sleep soon\nAuto sleep in ~") + clock + tr("\nPress any button to keep watching");
     }
   }
 
@@ -5336,25 +5326,25 @@ bool App::verifyParentalPin(const std::string &title, int maxAttempts) {
   for (int attempt = 0; attempt < maxAttempts; ++attempt) {
     std::string prompt = title;
     if (attempt > 0) {
-      prompt += " - wrong PIN";
+      prompt += tr(" - wrong PIN");
     }
 
     const std::string entered = digitsOnly(requestTextInput(prompt, "", 8));
     if (entered.empty()) {
-      state_.message = "Parental PIN cancelled";
+      state_.message = tr("Parental PIN cancelled");
       return false;
     }
 
     if (entered == expected) {
-      state_.message = "Parental PIN accepted";
+      state_.message = tr("Parental PIN accepted");
       return true;
     }
 
-    state_.message = "Wrong parental PIN";
+    state_.message = tr("Wrong parental PIN");
     render();
   }
 
-  state_.message = "You don't have permission to watch this content.";
+  state_.message = tr("You don't have permission to watch this content.");
   return false;
 }
 
@@ -5374,19 +5364,19 @@ bool App::requestParentalUnlock(const std::string &key, const std::string &title
 }
 
 void App::changeParentalPin() {
-  if (!verifyParentalPin("Current parental PIN", 3)) {
+  if (!verifyParentalPin(tr("Current parental PIN"), 3)) {
     return;
   }
 
-  const std::string next = digitsOnly(requestTextInput("New numeric parental PIN", state_.config.parentalPin, 8));
+  const std::string next = digitsOnly(requestTextInput(tr("New numeric parental PIN"), state_.config.parentalPin, 8));
   if (next.size() < 4) {
-    state_.message = "PIN must have at least 4 numbers";
+    state_.message = tr("PIN must have at least 4 numbers");
     return;
   }
 
   state_.config.parentalPin = next;
   saveConfig(state_.config);
-  state_.message = "Parental PIN changed";
+  state_.message = tr("Parental PIN changed");
 }
 
 // Called several times per frame and per key press. Building a parental key string for every
@@ -5495,13 +5485,13 @@ bool App::ensureNodeChildrenLoaded(MediaNode &node) {
   }
 
   if (!nodeCanHaveChildren(node)) {
-    state_.message = "Empty folder";
+    state_.message = tr("Empty folder");
     return false;
   }
 
   const PlaylistConfig *playlist = activePlaylist();
   if (!playlist) {
-    state_.message = "No playlist loaded";
+    state_.message = tr("No playlist loaded");
     return false;
   }
 
@@ -5514,7 +5504,7 @@ bool App::ensureNodeChildrenLoaded(MediaNode &node) {
   state_.loadingMessage.clear();
   state_.channelListLoading = true;
   state_.channelListLoadingKey = "node:" + node.id;
-  state_.message = "Loading " + (node.title.empty() ? node.name : node.title) + "...";
+  state_.message = tr("Loading ") + (node.title.empty() ? node.name : node.title) + "...";
 
   if (nodeLoadInFlight_.count(loadedKey)) {
     return false;  // Already paging this folder.
@@ -5673,7 +5663,7 @@ void App::drainFinishedNodeLoads() {
     if (page.failed) {
       finishLoadingIndicator();
       if (nodeLoadReplayKey_ == loadedKey) nodeLoadReplayKey_.clear();
-      state_.message = "Failed to load folder items.";
+      state_.message = tr("Failed to load folder items.");
       continue;
     }
 
@@ -5704,8 +5694,8 @@ void App::drainFinishedNodeLoads() {
 
     if (page.last && state_.channelListLoadingKey.empty()) {
       state_.message = node->children.empty()
-        ? (page.fromCache ? "Folder cache is empty" : "Folder has no items")
-        : (page.fromCache ? "Loaded folder from cache" : "Loaded folder from API");
+        ? (page.fromCache ? tr("Folder cache is empty") : tr("Folder has no items"))
+        : (page.fromCache ? tr("Loaded folder from cache") : tr("Loaded folder from API"));
     }
 
     if (firstPage) {
@@ -5874,7 +5864,7 @@ void App::enterNode(const MediaNode &node, int childIndex) {
 
 void App::playNode(const MediaNode &node) {
   if (node.url.empty()) {
-    state_.message = "This item has no playback URL";
+    state_.message = tr("This item has no playback URL");
     return;
   }
 
@@ -6018,13 +6008,13 @@ bool App::isFavorite(const Channel &channel) const {
 
 bool App::toggleFavorite(const Channel &input) {
   if (input.url.empty()) {
-    state_.message = "Only playable items can be favorited";
+    state_.message = tr("Only playable items can be favorited");
     return false;
   }
 
   const PlaylistConfig *playlist = activePlaylist();
   if (!playlist) {
-    state_.message = "No playlist loaded";
+    state_.message = tr("No playlist loaded");
     return false;
   }
 
@@ -6032,7 +6022,7 @@ bool App::toggleFavorite(const Channel &input) {
   channel.id = favoriteIdForChannel(channel);
 
   if (channel.id.empty()) {
-    state_.message = "Could not identify this item";
+    state_.message = tr("Could not identify this item");
     return false;
   }
 
@@ -6056,7 +6046,7 @@ bool App::toggleFavorite(const Channel &input) {
       }
     }
     saveFavoritesForPlaylist(playlist->id, state_.favoriteChannels);
-    state_.message = "Removed favorite: " + name;
+    state_.message = tr("Removed favorite: ") + name;
     std::printf("[KBORE][FAVORITES] removed playlist=%s item=%s\n", playlist->id.c_str(), name.c_str());
     return true;
   }
@@ -6069,7 +6059,7 @@ bool App::toggleFavorite(const Channel &input) {
   state_.favoriteIds.insert(channel.id);
   rebuildFavoritesNode();
   saveFavoritesForPlaylist(playlist->id, state_.favoriteChannels);
-  state_.message = "Added favorite: " + channel.name;
+  state_.message = tr("Added favorite: ") + channel.name;
   std::printf("[KBORE][FAVORITES] added playlist=%s item=%s\n", playlist->id.c_str(), channel.name.c_str());
   return true;
 }
@@ -6321,7 +6311,7 @@ void App::renderDashboardGraphic() {
   const int gridColumns = kDashGridColumns;
   const int gridRows = kDashGridRows;
   const int visibleItemCapacity = state_.channelGridView ? gridColumns * gridRows : listVisibleRows;
-  std::string footerUnit = "CHANNELS";
+  std::string footerUnit = tr("CHANNELS");
   int dashboardItemLoaded = static_cast<int>(state_.loadedChannels.size());
   int dashboardItemTotal = state_.loadedTotal;
   int dashboardPage = std::max(1, state_.loadedPage);
@@ -6330,7 +6320,7 @@ void App::renderDashboardGraphic() {
   if (usingNodeTree()) {
     dashboardItemLoaded = static_cast<int>(nodePreview.size());
     dashboardItemTotal = dashboardItemLoaded;
-    footerUnit = "ITEMS";
+    footerUnit = tr("ITEMS");
 
     if (currentNodeChildrenAreItems()) {
       const MediaNode *parent = currentNodeParent();
@@ -6356,7 +6346,7 @@ void App::renderDashboardGraphic() {
     }
 
     if (type && type->id != StreamType::Live) {
-      footerUnit = "ITEMS";
+      footerUnit = tr("ITEMS");
     }
   }
 
@@ -6424,9 +6414,9 @@ void App::renderDashboardGraphic() {
   const std::string clock = formatSystemClockTime();
   const int clockW = gfx_.textWidthSize(clock, 22, true);
   gfx_.drawTextSize(clock, kDashSettingsX - 16 - clockW, 29, 22, text, true);
-  const int onlineW = gfx_.textWidthSize("Online", 16, false);
+  const int onlineW = gfx_.textWidthSize(tr("Online"), 16, false);
   const int onlineX = kDashSettingsX - 16 - clockW - 18 - onlineW;
-  gfx_.drawTextSize("Online", onlineX, 34, 16, muted, false);
+  gfx_.drawTextSize(tr("Online"), onlineX, 34, 16, muted, false);
   gfx_.fillCircle(onlineX - 12, 45, 5, rgb(52, 211, 153));
   gfx_.fillCircle(kDashSettingsX + kDashSettingsSize / 2, kDashSettingsY + kDashSettingsSize / 2, kDashSettingsSize / 2, kSetPanel);
   gfx_.drawIcon("settings", kDashSettingsX + 11, kDashSettingsY + 11, 22, rgb(220, 228, 245));
@@ -6448,7 +6438,7 @@ void App::renderDashboardGraphic() {
     const Color base = typeColor(toString(t.id));
     gfx_.fillRoundRect(x + 12, y + 11, 34, 34, 10, selected ? base : rgba(base.r, base.g, base.b, 70));
     gfx_.drawIcon(dashTypeIcon(t.id), x + 19, y + 18, 20, selected ? text : lighten(base, 90));
-    gfx_.drawTextSize(Graphics::fitText(t.label, 13), x + 58, y + 16, 17, selected ? text : textSoft, selected);
+    gfx_.drawTextSize(Graphics::fitText(tr(t.label), 13), x + 58, y + 16, 17, selected ? text : textSoft, selected);
     if (t.totalChannels > 0) {
       const std::string count = std::to_string(t.totalChannels);
       gfx_.drawTextSize(count, x + w - 12 - gfx_.textWidthSize(count, 13, selected), y + 20, 13, selected ? textSoft : muted, selected);
@@ -6457,16 +6447,16 @@ void App::renderDashboardGraphic() {
 
   // Categories ---------------------------------------------------------------
   drawPanel(kDashCatX, kDashCatW);
-  std::string categoriesTitle = "Categories";
-  std::string categoriesSubtitle = type ? type->label : "";
+  std::string categoriesTitle = tr("Categories");
+  std::string categoriesSubtitle = type ? tr(type->label) : std::string();
   if (usingNodeTree()) {
     if (const MediaNode *parent = currentNodeParent()) {
       const std::string parentName = parent->title.empty() ? parent->name : parent->title;
       if (!state_.nodePath.empty()) {
-        categoriesTitle = Graphics::fitText(parentName, 20);
+        categoriesTitle = Graphics::fitText(tr(parentName), 20);
         categoriesSubtitle.clear();
       } else {
-        categoriesSubtitle = parentName;
+        categoriesSubtitle = tr(parentName);
       }
     }
   }
@@ -6504,7 +6494,7 @@ void App::renderDashboardGraphic() {
     const int y = kDashRowsY + i * kDashCatRowPitch;
     const int w = kDashCatW - 24;
     drawCard(x, y, w, kDashCatRowH, 12, selected, focused);
-    gfx_.drawTextSize(Graphics::fitText(c.name, 26), x + 14, y + 11, 16, selected ? text : textSoft, selected);
+    gfx_.drawTextSize(Graphics::fitText(tr(c.name), 26), x + 14, y + 11, 16, selected ? text : textSoft, selected);
     const std::string count = std::to_string(c.totalChannels);
     gfx_.drawTextSize(count, x + w - 14 - gfx_.textWidthSize(count, 13, selected), y + 13, 13, selected ? textSoft : muted, selected);
   }
@@ -6518,7 +6508,7 @@ void App::renderDashboardGraphic() {
 
   // Channels / items ---------------------------------------------------------
   drawPanel(kDashChanX, kDashChanW);
-  std::string channelsTitle = "Channels";
+  std::string channelsTitle = tr("Channels");
   if (usingNodeTree()) {
     if (currentNodeChildrenAreItems()) {
       if (const MediaNode *parent = currentNodeParent()) channelsTitle = parent->title.empty() ? parent->name : parent->title;
@@ -6531,7 +6521,7 @@ void App::renderDashboardGraphic() {
   std::string unit = footerUnit;
   for (char &c : unit) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   const std::string channelsMeta = std::to_string(dashboardItemTotal) + " " + unit;
-  const std::string channelsTitleFit = Graphics::fitText(channelsTitle, 30);
+  const std::string channelsTitleFit = Graphics::fitText(tr(channelsTitle), 30);
   gfx_.drawTextSize(channelsTitleFit, kDashChanX + 20, kDashBodyY + 16, 18, text, true);
   gfx_.drawTextSize(channelsMeta, kDashChanX + 30 + gfx_.textWidthSize(channelsTitleFit, 18, true), kDashBodyY + 21, 13, muted, false);
 
@@ -6567,12 +6557,12 @@ void App::renderDashboardGraphic() {
     view.name = splitQualityTag(ch.name, view.quality);
     view.live = ch.type == StreamType::Live && !folder;
     if (folder) {
-      view.subtitle = "Folder - " + std::to_string(childCount) + " items";
+      view.subtitle = tr("Folder - ") + std::to_string(childCount) + tr(" items");
     } else if (!playable) {
-      view.subtitle = "Empty";
+      view.subtitle = tr("Empty");
     } else if (ch.type == StreamType::Live) {
       const std::string epg = epgLineForChannel(ch);
-      view.subtitle = (epg == "EPG not loaded" || epg == "EPG unavailable") ? "No guide data" : "Now - " + epg;
+      view.subtitle = (epg == tr("EPG not loaded") || epg == tr("EPG unavailable")) ? tr("No guide data") : tr("Now - ") + epg;
     }
     view.favorite = !folder && isFavorite(ch);
     return view;
@@ -6681,8 +6671,8 @@ void App::renderDashboardGraphic() {
   }
 
   if (itemCount == 0) {
-    gfx_.drawTextSize(usingNodeTree() ? "Select a folder or item" : "Select a category", kDashChanX + 40, kDashBodyY + 190, 20, textSoft, true);
-    gfx_.drawTextSize("Press A to open it", kDashChanX + 40, kDashBodyY + 222, 15, muted, false);
+    gfx_.drawTextSize(usingNodeTree() ? tr("Select a folder or item") : tr("Select a category"), kDashChanX + 40, kDashBodyY + 190, 20, textSoft, true);
+    gfx_.drawTextSize(tr("Press A to open it"), kDashChanX + 40, kDashBodyY + 222, 15, muted, false);
   }
 
   const bool itemListLoading = state_.channelListLoading && (usingNodeTree() || channelPanelLoading);
@@ -6695,7 +6685,7 @@ void App::renderDashboardGraphic() {
     gfx_.fillRoundRect(badgeX, badgeY, badgeW, 34, 17, rgb(17, 27, 49));
     gfx_.strokeRoundRect(badgeX, badgeY, badgeW, 34, 17, rgba(0, 191, 255, 115), 1);
     gfx_.drawTextSize(spinner, badgeX + 16, badgeY + 7, 16, accent, true);
-    gfx_.drawTextSize("Loading items", badgeX + 40, badgeY + 8, 14, text, true);
+    gfx_.drawTextSize(tr("Loading items"), badgeX + 40, badgeY + 8, 14, text, true);
   }
 
   // Info strip ----------------------------------------------------------------
@@ -6737,13 +6727,13 @@ void App::renderDashboardGraphic() {
       line2 = newline == std::string::npos ? "" : nowNext.substr(newline + 1);
     } else if (details && (!details->description.empty() || !details->releaseDate.empty())) {
       line1 = details->releaseDate.empty() ? "" : formatReleaseDate(details->releaseDate);
-      line2 = details->description.empty() ? "No description available." : details->description;
+      line2 = details->description.empty() ? tr("No description available.") : details->description;
       if (line1.empty()) { line1 = line2; line2.clear(); }
     } else if (!detailsKey.empty() && state_.vodDetailsAttemptedKeys.count(detailsKey) && !state_.vodDetailsByKey.count(detailsKey)) {
-      line1 = "Loading details...";
+      line1 = tr("Loading details...");
     } else {
-      line1 = std::string(resolvedDetailsChannel.type == StreamType::Movies ? "Movie" :
-        (resolvedDetailsChannel.type == StreamType::Series ? "Series" : "Item")) +
+      line1 = std::string(resolvedDetailsChannel.type == StreamType::Movies ? tr("Movie") :
+        (resolvedDetailsChannel.type == StreamType::Series ? tr("Series") : tr("Item"))) +
         (resolvedDetailsChannel.group.empty() ? "" : " - " + resolvedDetailsChannel.group);
     }
     const std::string line1Fit = Graphics::fitText(line1, 70);
@@ -6756,48 +6746,48 @@ void App::renderDashboardGraphic() {
     }
 
     if (dashboardItemTotal > 0 && state_.focus == FocusColumn::Channels) {
-      const std::string position = std::to_string(state_.selectedChannel + 1) + " of " + std::to_string(dashboardItemTotal);
+      const std::string position = std::to_string(state_.selectedChannel + 1) + tr(" of ") + std::to_string(dashboardItemTotal);
       gfx_.drawTextSize(position, kDashChanX + kDashChanW - 20 - gfx_.textWidthSize(position, 14), kDashInfoY + 30, 14, muted, false);
     }
   } else if (state_.hasManifest) {
     gfx_.drawTextSize(Graphics::fitText(state_.manifest.name, 40), kDashRailX + 24, kDashInfoY + 16, 18, text, true);
     gfx_.drawTextSize(provider, kDashRailX + 24, kDashInfoY + 44, 14, muted, false);
   } else {
-    gfx_.drawTextSize("No playlist yet", kDashRailX + 24, kDashInfoY + 16, 18, text, true);
-    gfx_.drawTextSize("Press + to open Settings and add an M3U playlist or Xtream account.", kDashRailX + 24, kDashInfoY + 44, 14, muted, false);
+    gfx_.drawTextSize(tr("No playlist yet"), kDashRailX + 24, kDashInfoY + 16, 18, text, true);
+    gfx_.drawTextSize(tr("Press + to open Settings and add an M3U playlist or Xtream account."), kDashRailX + 24, kDashInfoY + 44, 14, muted, false);
   }
 
   // Controller hints ----------------------------------------------------------
   std::vector<std::pair<std::string, std::string>> hints;
   switch (state_.focus) {
     case FocusColumn::Playlist:
-      hints = {{"A", "Switch playlist"}, {"+", "Settings"}};
+      hints = {{"A", tr("Switch playlist")}, {"+", tr("Settings")}};
       break;
     case FocusColumn::Types:
-      hints = {{"A", "Open"}, {"+", "Settings"}};
+      hints = {{"A", tr("Open")}, {"+", tr("Settings")}};
       break;
     case FocusColumn::Categories:
-      hints = {{"A", "Open"}, {"+", "Settings"}};
-      if (usingNodeTree() && !state_.nodePath.empty()) hints.push_back({"B", "Back"});
+      hints = {{"A", tr("Open")}, {"+", tr("Settings")}};
+      if (usingNodeTree() && !state_.nodePath.empty()) hints.push_back({"B", tr("Back")});
       break;
     case FocusColumn::Channels: {
       bool folderFocused = false;
       if (usingNodeTree() && state_.selectedChannel >= 0 && state_.selectedChannel < itemCount) {
         if (const MediaNode *node = nodePreview[static_cast<std::size_t>(state_.selectedChannel)]) folderFocused = nodeCanHaveChildren(*node);
       }
-      hints = {{"A", folderFocused ? "Open" : "Watch"}};
-      if (!folderFocused) hints.push_back({"Y", "Favorite"});
-      hints.push_back({"X", state_.channelGridView ? "List view" : "Grid view"});
-      hints.push_back({"LRS", "Skip 10"});
-      hints.push_back({"+", "Settings"});
-      hints.push_back({"B", "Back"});
+      hints = {{"A", folderFocused ? tr("Open") : tr("Watch")}};
+      if (!folderFocused) hints.push_back({"Y", tr("Favorite")});
+      hints.push_back({"X", state_.channelGridView ? tr("List view") : tr("Grid view")});
+      hints.push_back({"LRS", tr("Skip 10")});
+      hints.push_back({"+", tr("Settings")});
+      hints.push_back({"B", tr("Back")});
       break;
     }
   }
   renderFooterHints(hints, "", kDashFooterY);
 
   if (state_.loading) {
-    renderLoadingOverlay(state_.loadingMessage.empty() ? "Loading" : state_.loadingMessage);
+    renderLoadingOverlay(state_.loadingMessage.empty() ? tr("Loading") : state_.loadingMessage);
   }
 }
 
@@ -6827,8 +6817,8 @@ void App::renderLoadingOverlay(const std::string &message) {
   gfx_.strokeRoundRect(cx - 170, cy - 74, 340, 170, 22, rgba(72, 92, 128, 70), 1);
 
   gfx_.drawText(spinner, cx - 10, cy - 36, 5, blue, true);
-  gfx_.drawText(message.empty() ? "Loading" : message, cx - 58, cy + 22, 3, text, true);
-  gfx_.drawText("Please wait", cx - 56, cy + 56, 1, muted, false);
+  gfx_.drawText(message.empty() ? tr("Loading") : message, cx - 58, cy + 22, 3, text, true);
+  gfx_.drawText(tr("Please wait"), cx - 56, cy + 56, 1, muted, false);
 }
 
 void App::renderPlayerGraphic() {
@@ -6850,13 +6840,13 @@ void App::renderPlayerGraphic() {
     std::string status;
 
     if (isPaused) {
-      status = "PAUSED";
+      status = tr("PAUSED");
     } else if (isAudioOnly) {
-      status = "PLAYING AUDIO";
+      status = tr("PLAYING AUDIO");
     } else if (player_ && player_->hasFrame()) {
-      status = "PLAYING";
+      status = tr("PLAYING");
     } else {
-      status = "LOADING";
+      status = tr("LOADING");
     }
 
     const bool vodPlayback = channel && isVodType(channel->type) && player_->canSeek();
@@ -6866,8 +6856,8 @@ void App::renderPlayerGraphic() {
       ? ("  " + formatPlaybackTime(vodPositionMs))
       : "";
     std::string controls = vodPlayback
-      ? "SWIPE RIGHT FROM LEFT EDGE: EXIT | -30 -10 PAUSE +10 +30 | DRAG TIMELINE"
-      : "SWIPE RIGHT FROM LEFT EDGE: EXIT | TAP CENTER: PAUSE";
+      ? tr("SWIPE RIGHT FROM LEFT EDGE: EXIT | -30 -10 PAUSE +10 +30 | DRAG TIMELINE")
+      : tr("SWIPE RIGHT FROM LEFT EDGE: EXIT | TAP CENTER: PAUSE");
     const std::string sleepWarningCompact = playbackSleepWarningText(true);
     if (!sleepWarningCompact.empty()) {
       controls = Graphics::fitText(sleepWarningCompact, 92);
@@ -6965,7 +6955,7 @@ void App::renderPlayerGraphic() {
         state_.playerOverlayUntilMs = nowMs() + 5000;
       }
     } else {
-      gfx_.drawText("Loading...", 80, 320, 3, rgb(248, 250, 252), true);
+      gfx_.drawText(tr("Loading..."), 80, 320, 3, rgb(248, 250, 252), true);
     }
   } else {
     gfx_.fillVerticalGradient(
@@ -7003,7 +6993,7 @@ void App::renderPlayerGraphic() {
 
     if (state_.playerLoadFailed) {
       gfx_.drawText(
-        "Failed to load stream",
+        tr("Failed to load stream"),
         boxX + 82,
         boxY + 58,
         3,
@@ -7012,7 +7002,7 @@ void App::renderPlayerGraphic() {
       );
 
       gfx_.drawText(
-        "Touch BACK or press B to return",
+        tr("Touch BACK or press B to return"),
         boxX + 164,
         boxY + 104,
         1,
@@ -7040,7 +7030,7 @@ void App::renderPlayerGraphic() {
       );
 
       gfx_.drawText(
-        "Loading stream",
+        tr("Loading stream"),
         boxX + 138,
         boxY + 106,
         3,
@@ -7056,9 +7046,9 @@ void App::renderPlayerGraphic() {
         drawCentered(Graphics::fitText(channel->name, 48), boxY + 144, rgb(148, 163, 184));
       }
       const std::string hint = streamProbeAttempt_ > 1
-        ? "No answer yet, retrying (attempt " + std::to_string(streamProbeAttempt_) + " of " +
-            std::to_string(kStreamProbeMaxAttempts) + ")  |  B: cancel"
-        : (streamProbeRetryAtMs_ > 0 ? "No answer, retrying...  |  B: cancel" : "B: cancel");
+        ? tr("No answer yet, retrying (attempt ") + std::to_string(streamProbeAttempt_) + tr(" of ") +
+            std::to_string(kStreamProbeMaxAttempts) + tr(")  |  B: cancel")
+        : (streamProbeRetryAtMs_ > 0 ? tr("No answer, retrying...  |  B: cancel") : tr("B: cancel"));
       drawCentered(hint, boxY + 164, rgb(203, 213, 225));
     }
   }
@@ -7075,8 +7065,8 @@ void App::renderPlayerGraphic() {
     const int64_t vodDurationMs = vodPlayback ? player_->durationMs() : 0;
     const int64_t vodPositionMs = vodPlayback ? player_->positionMs() : 0;
     std::string controls = vodPlayback
-      ? "SWIPE RIGHT FROM LEFT EDGE: EXIT | -30 -10 PAUSE +10 +30 | DRAG TIMELINE"
-      : "SWIPE RIGHT FROM LEFT EDGE: EXIT | TAP CENTER: PAUSE";
+      ? tr("SWIPE RIGHT FROM LEFT EDGE: EXIT | -30 -10 PAUSE +10 +30 | DRAG TIMELINE")
+      : tr("SWIPE RIGHT FROM LEFT EDGE: EXIT | TAP CENTER: PAUSE");
 
     auto drawTouchButton = [&](const std::string &label, int x, int width, Color color) {
       gfx_.fillRoundRect(x, 548, width, 48, 13, rgba(8, 15, 30, 220));
@@ -7085,15 +7075,15 @@ void App::renderPlayerGraphic() {
       gfx_.drawText(label, x + std::max(10, (width - labelWidth) / 2), 565, 2, rgb(248, 250, 252), true);
     };
 
-    drawTouchButton("BACK", 24, 126, rgb(248, 113, 113));
+    drawTouchButton(tr("BACK"), 24, 126, rgb(248, 113, 113));
     if (vodPlayback) {
       drawTouchButton("-30", 278, 136, rgb(0, 191, 255));
       drawTouchButton("-10", 430, 114, rgb(0, 191, 255));
-      drawTouchButton(isPaused ? "PLAY" : "PAUSE", 560, 144, rgb(57, 220, 35));
+      drawTouchButton(isPaused ? tr("PLAY") : tr("PAUSE"), 560, 144, rgb(57, 220, 35));
       drawTouchButton("+10", 720, 114, rgb(0, 191, 255));
       drawTouchButton("+30", 850, 154, rgb(0, 191, 255));
     } else {
-      drawTouchButton(isPaused ? "PLAY" : "PAUSE", 560, 160, rgb(57, 220, 35));
+      drawTouchButton(isPaused ? tr("PLAY") : tr("PAUSE"), 560, 160, rgb(57, 220, 35));
     }
 
     gfx_.fillHorizontalGradient(
@@ -7148,15 +7138,15 @@ void App::renderPlayerGraphic() {
       std::string status;
 
       if (isPaused) {
-        status = "PAUSED";
+        status = tr("PAUSED");
       } else if (isAudioOnly) {
-        status = "PLAYING AUDIO";
+        status = tr("PLAYING AUDIO");
       } else if (isOpen && hasFrame) {
-        status = "PLAYING";
+        status = tr("PLAYING");
       } else if (isOpen) {
-        status = "LOADING";
+        status = tr("LOADING");
       } else {
-        status = "ERROR";
+        status = tr("ERROR");
       }
 
       if (vodPlayback && vodDurationMs > 0) {
@@ -7216,7 +7206,7 @@ void App::renderPlayerGraphic() {
         ++lineIndex;
       }
 
-      controls = "Press any button to keep watching    B BACK";
+      controls = tr("Press any button to keep watching    B BACK");
     }
 
     gfx_.drawTextRight(
@@ -7239,14 +7229,14 @@ void App::renderParentalGraphic() {
 
   renderSettingsShell(kSectionParental, false);
 
-  gfx_.drawTextSize("Parental control", kSettingsInnerX, 116, 24, kSetText, true);
-  gfx_.drawTextSize("Hide categories or require the PIN to open them.", kSettingsInnerX, 152, 15, kSetMuted, false);
+  gfx_.drawTextSize(tr("Parental control"), kSettingsInnerX, 116, 24, kSetText, true);
+  gfx_.drawTextSize(tr("Hide categories or require the PIN to open them."), kSettingsInnerX, 152, 15, kSetMuted, false);
 
   // "Change PIN" (X) button.
   gfx_.fillRoundRect(kParentalPinX, kParentalPinY, kParentalPinW, kParentalPinH, 12, rgb(17, 27, 49));
   gfx_.strokeRoundRect(kParentalPinX, kParentalPinY, kParentalPinW, kParentalPinH, 12, rgb(42, 58, 92), 1);
   gfx_.drawIcon("key", kParentalPinX + 16, kParentalPinY + 11, 20, rgb(220, 228, 245));
-  gfx_.drawTextSize("Change PIN", kParentalPinX + 46, kParentalPinY + 10, 15, rgb(220, 228, 245), true);
+  gfx_.drawTextSize(tr("Change PIN"), kParentalPinX + 46, kParentalPinY + 10, 15, rgb(220, 228, 245), true);
   gfx_.fillCircle(kParentalPinX + kParentalPinW - 22, kParentalPinY + 21, 11, kSetText);
   gfx_.drawTextSize("X", kParentalPinX + kParentalPinW - 26, kParentalPinY + 12, 13, rgb(6, 10, 20), true);
 
@@ -7264,8 +7254,8 @@ void App::renderParentalGraphic() {
 
   const int rowsRight = kSettingsInnerRight - 18;
   if (categories.empty()) {
-    gfx_.drawTextSize("No categories loaded for this type.", kSettingsInnerX, kParentalRowsY + 20, 20, kSetSoft, true);
-    gfx_.drawTextSize("Load a playlist first, then come back to protect its categories.", kSettingsInnerX, kParentalRowsY + 54, 15, kSetMuted, false);
+    gfx_.drawTextSize(tr("No categories loaded for this type."), kSettingsInnerX, kParentalRowsY + 20, 20, kSetSoft, true);
+    gfx_.drawTextSize(tr("Load a playlist first, then come back to protect its categories."), kSettingsInnerX, kParentalRowsY + 54, 15, kSetMuted, false);
   } else {
     const int count = static_cast<int>(categories.size());
     const int start = windowStart(state_.selectedParentalCategory, count, kParentalVisibleRows);
@@ -7292,23 +7282,23 @@ void App::renderParentalGraphic() {
 
       const int chipW = 132;
       const int chipX = x + w - 16 - chipW;
-      const std::string countLabel = std::to_string(category.totalChannels) + " items";
+      const std::string countLabel = std::to_string(category.totalChannels) + tr(" items");
       gfx_.drawTextSize(countLabel, chipX - 16 - gfx_.textWidthSize(countLabel, 14), y + 20, 14, kSetMuted, false);
 
       Color chipBg = rgb(22, 33, 58);
       Color chipFg = kSetSoft;
       const char *chipIcon = "eye";
-      const char *chipLabel = "Visible";
+      const char *chipLabel = tr("Visible");
       if (rule == ParentalRule::Locked) {
         chipBg = rgb(14, 58, 99);
         chipFg = rgb(165, 216, 255);
         chipIcon = "lock";
-        chipLabel = "Locked";
+        chipLabel = tr("Locked");
       } else if (hidden) {
         chipBg = rgb(58, 36, 16);
         chipFg = rgb(253, 186, 116);
         chipIcon = "eye-off";
-        chipLabel = "Hidden";
+        chipLabel = tr("Hidden");
       }
       gfx_.fillRoundRect(chipX, y + 12, chipW, 34, 17, chipBg);
       const int labelW = gfx_.textWidthSize(chipLabel, 14, true);
@@ -7332,8 +7322,8 @@ void App::renderParentalGraphic() {
   }
 
   renderFooterHints(
-    {{"A", "Change state"}, {"X", "Change PIN"}, {"LR", "Type"}, {"B", "Back"}},
-    "A cycles: Visible -> Hidden -> Locked"
+    {{"A", tr("Change state")}, {"X", tr("Change PIN")}, {"LR", tr("Type")}, {"B", tr("Back")}},
+    tr("A cycles: Visible -> Hidden -> Locked")
   );
 }
 
@@ -7376,9 +7366,9 @@ void App::renderSettingsShell(int activeSection, bool sectionListFocused) {
 
   gfx_.drawImageFileCentered("romfs:/logo/logo-horizontal.png", kSettingsNavX, 22, 150, 48);
   gfx_.fillRect(kSettingsNavX + 168, 32, 1, 28, rgb(35, 49, 79));
-  gfx_.drawTextSize("Settings", kSettingsNavX + 186, 28, 26, kSetText, true);
+  gfx_.drawTextSize(tr("Settings"), kSettingsNavX + 186, 28, 26, kSetText, true);
   gfx_.fillCircle(1078, 47, 5, rgb(52, 211, 153));
-  gfx_.drawTextSize("Online", 1090, 36, 16, kSetMuted, false);
+  gfx_.drawTextSize(tr("Online"), 1090, 36, 16, kSetMuted, false);
   const std::string clock = formatSystemClockTime();
   gfx_.drawTextSize(clock, kSettingsInnerRight + 30 - gfx_.textWidthSize(clock, 22, true), 31, 22, kSetText, true);
 
@@ -7401,7 +7391,7 @@ void App::renderSettingsShell(int activeSection, bool sectionListFocused) {
       }
     }
     gfx_.drawIcon(sections[static_cast<std::size_t>(i)].icon, x + 16, y + 16, 22, active ? kSetAccent : kSetSoft);
-    gfx_.drawTextSize(sections[static_cast<std::size_t>(i)].title, x + 52, y + 15, 17, active ? kSetText : kSetSoft, active);
+    gfx_.drawTextSize(tr(sections[static_cast<std::size_t>(i)].title), x + 52, y + 15, 17, active ? kSetText : kSetSoft, active);
   }
 
   gfx_.fillRoundRect(kSettingsContentX, kSettingsNavY, kSettingsContentW, kSettingsPanelH, 20, kSetPanel);
@@ -7448,9 +7438,9 @@ void App::renderSettingsGraphic() {
 
   renderSettingsShell(state_.settingsSection, state_.settingsInSections);
 
-  gfx_.drawTextSize(section.title, kSettingsInnerX, 116, 24, kSetText, true);
+  gfx_.drawTextSize(tr(section.title), kSettingsInnerX, 116, 24, kSetText, true);
   if (section.subtitle[0] != '\0') {
-    gfx_.drawTextSize(section.subtitle, kSettingsInnerX, 152, 15, kSetMuted, false);
+    gfx_.drawTextSize(tr(section.subtitle), kSettingsInnerX, 152, 15, kSetMuted, false);
   }
 
   const PlaylistConfig *playlist = activePlaylist();
@@ -7464,40 +7454,41 @@ void App::renderSettingsGraphic() {
   };
   auto optionView = [&](int option) -> OptionView {
     switch (option) {
-      case 0: return {"clock", "Time offset", "Per playlist. L/R changes by 1 hour.", formatEpgOffsetMinutes(epgOffset), false};
-      case 1: return {"moon", "Keep awake while playing", "Prevents the console from sleeping while something plays.",
+      case 0: return {"clock", tr("Time offset"), tr("Per playlist. L/R changes by 1 hour."), formatEpgOffsetMinutes(epgOffset), false};
+      case 1: return {"moon", tr("Keep awake while playing"), tr("Prevents the console from sleeping while something plays."),
         playbackSleepBehaviorLabel(state_.config.playbackSleepBehavior), false};
-      case 2: return {"clock", "Docked sleep timer", "Stops playback after the chosen time. Any button resets it.",
+      case 2: return {"clock", tr("Docked sleep timer"), tr("Stops playback after the chosen time. Any button resets it."),
         formatMinutesOption(state_.config.dockedSleepTimerMinutes), false};
-      case 3: return {"battery", "Battery warning", "In handheld mode, warns before the console goes to sleep.",
-        "After " + std::to_string(state_.config.batterySleepTimeoutMinutes) + " min", false};
-      case 4: return {"bell", "Warning lead time", "How long before sleep the warning appears.",
-        std::to_string(state_.config.sleepWarningSeconds) + " seconds", false};
+      case 3: return {"battery", tr("Battery warning"), tr("In handheld mode, warns before the console goes to sleep."),
+        tr("After ") + std::to_string(state_.config.batterySleepTimeoutMinutes) + tr(" min"), false};
+      case 4: return {"bell", tr("Warning lead time"), tr("How long before sleep the warning appears."),
+        std::to_string(state_.config.sleepWarningSeconds) + tr(" seconds"), false};
       case 5: {
         const std::size_t protectedCount = state_.config.parentalRules.size();
-        return {"shield-lock", "Manage categories", "Choose which categories are hidden or need the PIN.",
-          std::to_string(protectedCount) + (protectedCount == 1 ? " protected" : " protected"), true};
+        return {"shield-lock", tr("Manage categories"), tr("Choose which categories are hidden or need the PIN."),
+          std::to_string(protectedCount) + (protectedCount == 1 ? tr(" protected") : tr(" protected")), true};
       }
-      case 6: return {"playlist", "Playlist refresh", "Playlists load from cache until this interval expires.",
+      case 6: return {"playlist", tr("Playlist refresh"), tr("Playlists load from cache until this interval expires."),
         formatHoursOption(state_.config.manifestRefreshHours), false};
-      case 7: return {"refresh", "Guide refresh", "Guide data stays cached for this long.",
+      case 7: return {"refresh", tr("Guide refresh"), tr("Guide data stays cached for this long."),
         formatHoursOption(state_.config.epgRefreshHours), false};
-      case 8: return {"language", "Interface language", "More languages are being prepared.",
-        languageLabel(state_.config.uiLanguage), false};
-      case kOptionAddM3u: return {"plus", "Add M3U playlist", "Type or paste an M3U link with the Switch keyboard.", "", true};
-      case kOptionAddXtream: return {"plus", "Add Xtream account", "Server, username and password from your provider.", "", true};
+      case 8: return {"language", tr("Interface language"),
+        state_.config.uiLanguage.empty() ? tr("Follows the console language until you pick one.") : tr("Language used by the interface."),
+        uiLanguageLabel(uiLanguage()), false};
+      case kOptionAddM3u: return {"plus", tr("Add M3U playlist"), tr("Type or paste an M3U link with the Switch keyboard."), "", true};
+      case kOptionAddXtream: return {"plus", tr("Add Xtream account"), tr("Server, username and password from your provider."), "", true};
       default:
         if (option >= kOptionPlaylistBase) {
           const std::size_t index = static_cast<std::size_t>(option - kOptionPlaylistBase);
           if (index < state_.config.playlists.size()) {
             const PlaylistConfig &item = state_.config.playlists[index];
             const bool active = item.id == state_.config.activePlaylistId;
-            const std::string kind = item.provider == Provider::Xtream ? "Xtream account" : "M3U playlist";
+            const std::string kind = item.provider == Provider::Xtream ? tr("Xtream account") : tr("M3U playlist");
             const bool deletePending = state_.pendingDeletePlaylist == static_cast<int>(index) &&
               nowMs() - state_.pendingDeleteAtMs <= kDeleteConfirmMs;
             return {"playlist", item.name,
-              deletePending ? "Press X again to delete this playlist." : kind,
-              active ? "Active" : "", false};
+              deletePending ? tr("Press X again to delete this playlist.") : kind,
+              active ? tr("Active") : "", false};
           }
         }
         return {"info-circle", "", "", "", false};
@@ -7506,13 +7497,13 @@ void App::renderSettingsGraphic() {
 
   if (state_.settingsSection == kSectionAbout) {
     int y = 172;
-    gfx_.drawTextSize("Kbore is an IPTV and VOD player for user-provided playlists.", kSettingsInnerX, y, 17, kSetSoft, false); y += 32;
-    gfx_.drawTextSize("It does not provide playlists, channels, movies, series or servers.", kSettingsInnerX, y, 17, kSetSoft, false); y += 32;
-    gfx_.drawTextSize("Playlist URLs, credentials and playback sources are the user's responsibility.", kSettingsInnerX, y, 17, kSetSoft, false); y += 52;
-    gfx_.drawTextSize("Built with devkitPro/libnx, FFmpeg, Deko3D, SDL, cURL and Tabler Icons.", kSettingsInnerX, y, 15, kSetMuted, false); y += 30;
-    gfx_.drawTextSize("Developed by Gilson Santos", kSettingsInnerX, y, 16, kSetText, true); y += 28;
+    gfx_.drawTextSize(tr("Kbore is an IPTV and VOD player for user-provided playlists."), kSettingsInnerX, y, 17, kSetSoft, false); y += 32;
+    gfx_.drawTextSize(tr("It does not provide playlists, channels, movies, series or servers."), kSettingsInnerX, y, 17, kSetSoft, false); y += 32;
+    gfx_.drawTextSize(tr("Playlist URLs, credentials and playback sources are the user's responsibility."), kSettingsInnerX, y, 17, kSetSoft, false); y += 52;
+    gfx_.drawTextSize(tr("Built with devkitPro/libnx, FFmpeg, Deko3D, SDL, cURL and Tabler Icons."), kSettingsInnerX, y, 15, kSetMuted, false); y += 30;
+    gfx_.drawTextSize(tr("Developed by Gilson Santos"), kSettingsInnerX, y, 16, kSetText, true); y += 28;
     gfx_.drawTextSize("github.com/devgsantos", kSettingsInnerX, y, 16, kSetAccent, true); y += 52;
-    gfx_.drawTextSize("Config file: " + Graphics::fitText(configPath(), 70), kSettingsInnerX, y, 13, kSetMuted, false);
+    gfx_.drawTextSize(tr("Config file: ") + Graphics::fitText(configPath(), 70), kSettingsInnerX, y, 13, kSetMuted, false);
   }
 
   const std::vector<int> options = settingsSectionOptions(state_.settingsSection);
@@ -7549,13 +7540,13 @@ void App::renderSettingsGraphic() {
       deleteWarning ? rgb(253, 186, 116) : (focused ? rgb(185, 198, 224) : kSetMuted), deleteWarning);
 
     if (option >= kOptionPlaylistBase) {
-      if (view.value == "Active") {
+      if (view.value == tr("Active")) {
         // Active playlist chip.
         const int chipW = 112;
         const int chipX = kSettingsInnerRight - 18 - chipW;
         gfx_.fillRoundRect(chipX, y + 25, chipW, 34, 17, rgb(14, 58, 52));
         gfx_.drawIcon("circle-check", chipX + 14, y + 33, 18, rgb(110, 231, 183));
-        gfx_.drawTextSize("Active", chipX + 39, y + 32, 14, rgb(110, 231, 183), true);
+        gfx_.drawTextSize(tr("Active"), chipX + 39, y + 32, 14, rgb(110, 231, 183), true);
       }
     } else if (view.opensScreen) {
       const int valueW = gfx_.textWidthSize(view.value, 16, false);
@@ -7587,14 +7578,14 @@ void App::renderSettingsGraphic() {
 
   if (state_.settingsInSections) {
     renderFooterHints(options.empty()
-      ? std::vector<std::pair<std::string, std::string>>{{"B", "Back"}}
-      : std::vector<std::pair<std::string, std::string>>{{"A", "Open"}, {"B", "Back"}});
+      ? std::vector<std::pair<std::string, std::string>>{{"B", tr("Back")}}
+      : std::vector<std::pair<std::string, std::string>>{{"A", tr("Open")}, {"B", tr("Back")}});
   } else if (state_.selectedSettingsOption >= kOptionPlaylistBase) {
-    renderFooterHints({{"A", "Use this list"}, {"X", "Delete"}, {"B", "Back"}});
+    renderFooterHints({{"A", tr("Use this list")}, {"X", tr("Delete")}, {"B", tr("Back")}});
   } else if (settingsOptionActs(state_.selectedSettingsOption)) {
-    renderFooterHints({{"A", "Open"}, {"B", "Back"}});
+    renderFooterHints({{"A", tr("Open")}, {"B", tr("Back")}});
   } else {
-    renderFooterHints({{"LR", "Change"}, {"Y", "Default"}, {"B", "Back"}});
+    renderFooterHints({{"LR", tr("Change")}, {"Y", tr("Default")}, {"B", tr("Back")}});
   }
 }
 
@@ -7610,7 +7601,7 @@ std::vector<std::string> App::buildWindowRows(
   std::vector<std::string> rows;
 
   if (items.empty()) {
-    rows.push_back("  No items");
+    rows.push_back(tr("  No items"));
     return rows;
   }
 
@@ -7729,20 +7720,20 @@ std::string App::channelIcon(const Channel &channel, bool unicodeIcons) {
 std::string App::providerLabel(Provider provider) {
   switch (provider) {
     case Provider::M3u: return "M3U";
-    case Provider::Xtream: return "Xtream API";
-    case Provider::Local: return "Local";
+    case Provider::Xtream: return tr("Xtream API");
+    case Provider::Local: return tr("Local");
   }
-  return "Local";
+  return tr("Local");
 }
 
 std::string App::screenTitle(ScreenId screen) {
   switch (screen) {
-    case ScreenId::Dashboard: return "Dashboard";
-    case ScreenId::Playlists: return "Playlists";
-    case ScreenId::AddPlaylist: return "Add Playlist";
-    case ScreenId::Player: return "Player";
-    case ScreenId::Settings: return "Settings";
-    case ScreenId::Parental: return "Parental Control";
+    case ScreenId::Dashboard: return tr("Dashboard");
+    case ScreenId::Playlists: return tr("Playlists");
+    case ScreenId::AddPlaylist: return tr("Add Playlist");
+    case ScreenId::Player: return tr("Player");
+    case ScreenId::Settings: return tr("Settings");
+    case ScreenId::Parental: return tr("Parental Control");
   }
   return "NSTV";
 }

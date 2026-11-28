@@ -74,7 +74,7 @@ struct Config {
 
   int manifestRefreshHours = 24;        // 0 = always use cache until manual reload.
   int epgRefreshHours = 12;             // 0 = cache-only after first successful fetch.
-  std::string uiLanguage = "en";
+  std::string uiLanguage;  // pt-BR, en-US, es-ES; empty = console language
 
   std::string parentalPin = "0000";
   std::map<std::string, ParentalRule> parentalRules;
