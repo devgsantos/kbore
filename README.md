@@ -852,5 +852,46 @@ If Kboré is distributed with binaries linked against that FFmpeg build, treat t
 distribution as GPL-compatible and provide the corresponding source according to
 the applicable FFmpeg license terms.
 
+## Third-Party Notices
+
+Kboré is licensed under the GNU General Public License v3.0 (see `LICENSE`).
+It bundles or links the following third-party components, each under its own
+license. Licenses for bundled assets ship inside the app's RomFS next to the
+assets themselves.
+
+Bundled assets:
+
+| Component | Used for | License | Notice |
+|---|---|---|---|
+| Open Sans 3.003 (The Open Sans Project Authors) | UI font | SIL Open Font License 1.1 | `romfs/fonts/OFL.txt` |
+| Tabler Icons (Paweł Kuna) | Settings and dashboard icons | MIT | `romfs/icons/ui/LICENSE` |
+
+Linked libraries (from devkitPro portlibs / libnx):
+
+| Component | License |
+|---|---|
+| FFmpeg (libavformat, libavcodec, libavutil, libswscale, libswresample) | LGPL-2.1-or-later; GPL when built with `--enable-gpl` (see above) |
+| dav1d | BSD-2-Clause |
+| libass | ISC |
+| FriBidi | LGPL-2.1-or-later |
+| HarfBuzz | MIT ("Old MIT") |
+| FreeType | FreeType License (FTL) or GPL-2.0 |
+| SDL2, SDL2_image, SDL2_ttf | zlib |
+| libpng | PNG Reference Library License |
+| libjpeg | IJG License |
+| libwebp | BSD-3-Clause |
+| bzip2 | bzip2 License (BSD-style) |
+| XZ Utils (liblzma) | Public domain / 0BSD |
+| curl (libcurl) | curl License (MIT-style) |
+| Mbed TLS | Apache-2.0 |
+| zlib | zlib |
+| deko3d | zlib |
+| Mesa (EGL, GLESv2, glapi, nouveau) and glad | MIT |
+| libnx | ISC |
+
+When redistributing Kboré, keep this section, the bundled notice files and the
+`LICENSE` file with the binaries, and provide the corresponding source for the
+GPL/LGPL components as required by their licenses.
+
 
 Kboré does not provide IPTV lists, channels, movies, series, servers, or streaming content. The app is only a player. All playlists, sources, and content are provided by the user and are the user’s responsibility. Kboré is not affiliated with, sponsored by, or endorsed by any IPTV provider or streaming server.
