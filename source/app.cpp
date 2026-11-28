@@ -6355,11 +6355,17 @@ void App::renderDashboardGraphic() {
   const Color muted = kSetMuted;
   const Color accent = kSetAccent;
 
-  auto drawLogoOrFallback = [&](const Channel &channel, int x, int y, int w, int h) {
+  // Logos and covers keep their aspect ratio inside the slot (posters are 2:3, channel logos
+  // vary); folders without their own image (seasons, plain groups) show a folder icon.
+  auto drawLogoOrFallback = [&](const Channel &channel, int x, int y, int w, int h, bool folder = false) {
     if (!channel.logo.empty()) {
       const Bitmap *bitmap = imageCache_.peek(channel.logo);
       if (bitmap && bitmap->valid()) {
-        gfx_.drawImage(*bitmap, x, y, w, h);
+        const float scale = std::min(static_cast<float>(w) / bitmap->width, static_cast<float>(h) / bitmap->height);
+        const int dw = std::max(1, static_cast<int>(bitmap->width * scale));
+        const int dh = std::max(1, static_cast<int>(bitmap->height * scale));
+        if (dw < w - 2 || dh < h - 2) gfx_.fillRoundRect(x, y, w, h, 10, rgb(17, 27, 49));
+        gfx_.drawImage(*bitmap, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
         return;
       }
 
@@ -6367,10 +6373,11 @@ void App::renderDashboardGraphic() {
       imageCache_.request(channel.logo);
     }
 
-    // Placeholder tile with the type icon.
+    // Placeholder tile with the type (or folder) icon.
     gfx_.fillRoundRect(x, y, w, h, 10, rgb(22, 33, 58));
-    const int icon = std::min(w, h) / 2;
-    gfx_.drawIcon(dashTypeIcon(channel.type), x + (w - icon) / 2, y + (h - icon) / 2, icon, rgb(159, 179, 217));
+    const int icon = std::min(std::min(w, h) / 2, 28);
+    gfx_.drawIcon(folder && channel.logo.empty() ? "folder" : dashTypeIcon(channel.type),
+      x + (w - icon) / 2, y + (h - icon) / 2, icon, rgb(159, 179, 217));
   };
 
   // Cards share the settings look: solid rounded fill, accent border + halo when focused, a
@@ -6549,6 +6556,7 @@ void App::renderDashboardGraphic() {
     bool folder = false;
     bool favorite = false;
     bool live = false;
+    bool poster = false;  // movies/series: portrait cover art, no guide data
   };
   auto makeItemView = [&](const Channel &ch, bool folder, int childCount, bool playable) {
     ItemView view;
@@ -6556,6 +6564,7 @@ void App::renderDashboardGraphic() {
     view.folder = folder;
     view.name = splitQualityTag(ch.name, view.quality);
     view.live = ch.type == StreamType::Live && !folder;
+    view.poster = ch.type == StreamType::Movies || ch.type == StreamType::Series;
     if (folder) {
       view.subtitle = tr("Folder - ") + std::to_string(childCount) + tr(" items");
     } else if (!playable) {
@@ -6592,14 +6601,13 @@ void App::renderDashboardGraphic() {
     drawCard(x, y, w, kDashChanRowH, 14, false, focused);
     if (selected && !focused) gfx_.strokeRoundRect(x, y, w, kDashChanRowH, 14, kSetSelectedBorder, 1);
 
-    char number[8];
+    char number[12];
     std::snprintf(number, sizeof(number), "%03d", index + 1);
     gfx_.drawTextSize(number, x + 10, y + 22, 13, focused ? rgb(185, 198, 224) : rgb(127, 141, 176), false);
-    if (view.folder) {
-      gfx_.fillRoundRect(x + 50, y + 11, 54, 40, 10, rgb(22, 33, 58));
-      gfx_.drawIcon("folder", x + 66, y + 20, 22, rgb(159, 179, 217));
+    if (view.poster) {
+      drawLogoOrFallback(view.channel, x + 50, y + 6, 54, 50, view.folder);
     } else {
-      drawLogoOrFallback(view.channel, x + 50, y + 11, 54, 40);
+      drawLogoOrFallback(view.channel, x + 50, y + 11, 54, 40, view.folder);
     }
 
     const int textX = x + 118;
@@ -6622,12 +6630,50 @@ void App::renderDashboardGraphic() {
     const bool focused = selected && channelsFocused;
     drawCard(x, y, kDashGridCardW, kDashGridCardH, 16, false, focused);
     if (selected && !focused) gfx_.strokeRoundRect(x, y, kDashGridCardW, kDashGridCardH, 16, kSetSelectedBorder, 1);
-    if (view.folder) {
-      gfx_.fillRoundRect(x + 14, y + 14, 80, 56, 12, rgb(22, 33, 58));
-      gfx_.drawIcon("folder", x + 40, y + 28, 28, rgb(159, 179, 217));
-    } else {
-      drawLogoOrFallback(view.channel, x + 14, y + 14, 80, 56);
+    if (view.poster) {
+      // Cover art takes the full card height; title wraps to two lines beside it.
+      constexpr int kPad = 10;
+      const int posterH = kDashGridCardH - kPad * 2;
+      const int posterW = posterH * 2 / 3;
+      drawLogoOrFallback(view.channel, x + kPad, y + kPad, posterW, posterH, view.folder);
+      const int textX = x + kPad + posterW + 14;
+      const int textW = x + kDashGridCardW - 40 - textX;
+      std::string line1, line2;
+      {
+        const std::string rest = Graphics::fitText(view.name, 200);
+        std::size_t pos = 0;
+        while (pos < rest.size()) {
+          std::size_t next = rest.find(' ', pos);
+          if (next == std::string::npos) next = rest.size();
+          const std::string candidate = line1.empty() ? rest.substr(pos, next - pos) : line1 + " " + rest.substr(pos, next - pos);
+          if (!line1.empty() && gfx_.textWidthSize(candidate, 16, focused) > textW) break;
+          line1 = candidate;
+          pos = next + 1;
+        }
+        if (pos < rest.size()) {
+          line2 = rest.substr(pos);
+          while (line2.size() > 1 && gfx_.textWidthSize(line2 + "...", 16, focused) > textW) {
+            line2.pop_back();
+            while (!line2.empty() && (static_cast<unsigned char>(line2.back()) & 0xC0) == 0x80) line2.pop_back();
+            if (!line2.empty() && (static_cast<unsigned char>(line2.back()) & 0xC0) == 0xC0) line2.pop_back();
+          }
+          if (line2 != rest.substr(pos)) line2 += "...";
+        }
+        while (line1.size() > 1 && gfx_.textWidthSize(line1, 16, focused) > textW) line1 = Graphics::fitText(line1, static_cast<int>(line1.size()) - 2);
+      }
+      gfx_.drawTextSize(line1, textX, y + 14, 16, text, focused);
+      int nextY = y + 36;
+      if (!line2.empty()) {
+        gfx_.drawTextSize(line2, textX, nextY, 16, text, focused);
+        nextY += 24;
+      }
+      if (!view.quality.empty()) drawQualityChip(view.quality, textX, nextY + 2);
+      const std::string subtitle = Graphics::fitText(view.subtitle, 24);
+      gfx_.drawTextSize(subtitle, textX, y + kDashGridCardH - 30, 13, focused ? rgb(185, 198, 224) : muted, false);
+      if (view.favorite) gfx_.drawIcon("heart-filled", x + kDashGridCardW - 34, y + 14, 20, rgb(244, 114, 182));
+      return;
     }
+    drawLogoOrFallback(view.channel, x + 14, y + 14, 80, 56, view.folder);
     const std::string name = Graphics::fitText(view.name, 18);
     gfx_.drawTextSize(name, x + 106, y + 16, 16, text, focused);
     drawQualityChip(view.quality, x + 106, y + 44);
