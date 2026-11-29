@@ -9,6 +9,7 @@ std::string toString(StreamType type) {
     case StreamType::Series: return "series";
     case StreamType::Radio: return "radio";
     case StreamType::Favorites: return "favorites";
+    case StreamType::Search: return "search";
   }
   return "live";
 }
@@ -18,6 +19,7 @@ StreamType streamTypeFromString(const std::string &value) {
   if (value == "series") return StreamType::Series;
   if (value == "radio") return StreamType::Radio;
   if (value == "favorites") return StreamType::Favorites;
+  if (value == "search") return StreamType::Search;
   return StreamType::Live;
 }
 

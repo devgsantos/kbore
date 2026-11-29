@@ -79,6 +79,12 @@ struct AppState {
   std::vector<Channel> favoriteChannels;
   MediaNode favoritesRootNode;
   TypeGroup favoritesTypeGroup;
+
+  // Search (node-tree playlists): a virtual root like Favorites, rail index 0.
+  std::string searchQuery;           // last submitted query
+  MediaNode searchRootNode;          // "All results" + one folder per content type
+  TypeGroup searchTypeGroup;
+  bool searchLoading = false;
   std::string message;
   bool loading = false;
   std::string loadingMessage;
@@ -358,6 +364,17 @@ private:
   bool isFavorite(const Channel &channel) const;
   bool toggleFavorite(const Channel &channel);
   bool selectedTypeIsFavorites() const;
+  bool selectedTypeIsSearch() const;
+  int firstContentTypeIndex() const;   // rail index of the playlist's first content type
+  // Favorite identity for a tree node: playable items as channels, series shows as folders.
+  bool canFavoriteNode(const MediaNode &node) const;
+  Channel favoriteChannelForNode(const MediaNode &node) const;
+  bool isFavoriteNode(const MediaNode &node) const;
+  void promptSearch();
+  void startSearch(const std::string &query);
+  void updateSearchLoad();
+  void rebuildSearchNode(const std::vector<MediaNode> &results);
+  void clearSearch();
   bool favoritesRootSelected() const;
   std::string breadcrumbText() const;
 
@@ -443,6 +460,15 @@ private:
   uint64_t nodeLoadReplayInputCount_ = 0;    // inputCount_ at that A press
   uint64_t inputCount_ = 0;                  // every handled button/touch-down
   std::set<std::string> nodeChildrenLoaded_; // manifestId + ":" + nodeId, including empty folders
+
+  std::thread searchThread_;
+  mutable std::mutex searchMutex_;
+  bool searchDone_ = false;          // worker finished; result waits for the UI thread
+  bool searchFailed_ = false;
+  std::string searchError_;
+  std::string searchJobQuery_;
+  std::string searchJobManifestId_;
+  std::vector<MediaNode> searchResults_;
 
   std::thread vodDetailsThread_;
   mutable std::mutex vodDetailsMutex_;

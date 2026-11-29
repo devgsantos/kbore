@@ -330,6 +330,16 @@ bool ImageCache::isPending(const std::string &url) const {
   return found != entries_.end() && found->second.status == Status::Loading;
 }
 
+bool ImageCache::hasFailed(const std::string &url) const {
+  if (url.empty()) {
+    return false;
+  }
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto found = entries_.find(url);
+  return found != entries_.end() && found->second.status == Status::Failed;
+}
+
 void ImageCache::request(const std::string &url) {
   if (url.empty()) {
     return;

@@ -39,6 +39,17 @@ public:
     int pageSize = 100
   ) const;
 
+  // Searches every content type of the playlist (POST /api/nodes/search). Items are playable
+  // nodes; series come back as folders whose episodes load through loadNodeChildren().
+  NodeChildrenPage searchNodes(
+    const std::string &sourceUrl,
+    Provider provider,
+    const std::string &query,
+    const std::string &type,   // "live", "radio", "movies" or "series"; empty = all
+    int page = 1,
+    int pageSize = 100
+  ) const;
+
   EpgPage loadEpgPrograms(
     const std::string &sourceUrl,
     Provider provider,

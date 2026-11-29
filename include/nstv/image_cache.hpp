@@ -27,6 +27,8 @@ public:
   void request(const std::string &url);
   const Bitmap *peek(const std::string &url) const;
   bool isPending(const std::string &url) const;
+  // True once a download or decode of this URL failed (failed URLs are not retried).
+  bool hasFailed(const std::string &url) const;
 
   void clear();
 

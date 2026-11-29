@@ -7,7 +7,7 @@ namespace nstv {
 
 enum class Provider { Local, M3u, Xtream };
 
-enum class StreamType { Live, Movies, Series, Radio, Favorites };
+enum class StreamType { Live, Movies, Series, Radio, Favorites, Search };
 
 struct Category {
   std::string id;
@@ -47,6 +47,9 @@ struct MediaNode {
   bool hasChildren = false;
   bool playable = false;
   std::vector<MediaNode> children;
+  // Ancestor folder ids ([type, category, ...]); only filled for search results, where the
+  // parental check needs the categories an item belongs to.
+  std::vector<std::string> parentIds;
 };
 
 struct Channel {

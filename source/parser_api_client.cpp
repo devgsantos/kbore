@@ -319,6 +319,41 @@ NodeChildrenPage ParserApiClient::loadNodeChildren(
   return nodeChildrenPageFromJson(json, type);
 }
 
+NodeChildrenPage ParserApiClient::searchNodes(
+  const std::string &sourceUrl,
+  Provider provider,
+  const std::string &query,
+  const std::string &type,
+  int page,
+  int pageSize
+) const {
+  std::ostringstream body;
+  body << "{\"url\":\"" << jsonEscape(sourceUrl) << "\",";
+  body << "\"provider\":\"" << toString(provider) << "\",";
+  body << "\"query\":\"" << jsonEscape(query) << "\",";
+  if (!type.empty()) body << "\"types\":[\"" << jsonEscape(type) << "\"],";
+  body << "\"page\":" << page << ",";
+  body << "\"pageSize\":" << pageSize;
+  body << "}";
+
+  Json json = requestJson(endpoint("/api/nodes/search"), body.str());
+  NodeChildrenPage result = nodeChildrenPageFromJson(json, StreamType::Live);
+
+  const Json &root = json["data"].isObject() ? json["data"] : json;
+  const Json &items = root["items"].isArray() ? root["items"] : root["channels"];
+  if (items.isArray() && items.asArray().size() == result.items.size()) {
+    for (std::size_t i = 0; i < result.items.size(); ++i) {
+      const Json &parents = items.asArray()[i]["parentIds"];
+      if (!parents.isArray()) continue;
+      for (const Json &parent : parents.asArray()) {
+        const std::string id = parent.asString("");
+        if (!id.empty()) result.items[i].parentIds.push_back(id);
+      }
+    }
+  }
+  return result;
+}
+
 ChannelPage ParserApiClient::loadChannelsEndpoint(
   const std::string &endpointUrl,
   const std::string &sourceUrl,
