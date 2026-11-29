@@ -1,6 +1,6 @@
 APP_TITLE      := kboré
 APP_AUTHOR     := Gilson Santos
-APP_VERSION    := 1.3.0
+APP_VERSION    := 1.2.0
 TARGET         := kbore
 BUILD          := build
 SOURCES        := source
