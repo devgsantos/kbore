@@ -70,6 +70,7 @@ const Entry kEntries[] = {
   {" channels", " canais", " canales"},
   {" of ", " de ", " de "},
   {"Folder - ", "Pasta - ", "Carpeta - "},
+  {"Folder", "Pasta", "Carpeta"},
   {"Now - ", "Agora - ", "Ahora - "},
   {"No guide data", "Sem guia", "Sin guía"},
   {"Select a category", "Selecione uma categoria", "Selecciona una categoría"},
@@ -106,6 +107,22 @@ const Entry kEntries[] = {
   {"This item has no playback URL", "Este item não tem URL de reprodução", "Este elemento no tiene URL de reproducción"},
   {"Selected result is not in the loaded node tree", "O resultado selecionado não está na lista carregada",
     "El resultado seleccionado no está en la lista cargada"},
+
+  // Search
+  {"Search", "Buscar", "Buscar"},
+  {"All results", "Todos os resultados", "Todos los resultados"},
+  {"Searching...", "Buscando...", "Buscando..."},
+  {"Search failed", "Falha na busca", "Error en la búsqueda"},
+  {"Type at least 2 characters", "Digite pelo menos 2 caracteres", "Escribe al menos 2 caracteres"},
+  {"No results for ", "Nenhum resultado para ", "Sin resultados para "},
+  {" results", " resultados", " resultados"},
+  {"Search channels, movies and series", "Buscar canais, filmes e séries", "Buscar canales, películas y series"},
+  {"Find channels, movies and series in this playlist.", "Encontre canais, filmes e séries desta lista.",
+    "Encuentra canales, películas y series de esta lista."},
+  {"Press A to type a search.", "Pressione A para digitar a busca.", "Pulsa A para escribir la búsqueda."},
+  {"Press A to search again.", "Pressione A para buscar de novo.", "Pulsa A para buscar de nuevo."},
+  {"Only playable items and series can be favorited", "Só itens reproduzíveis e séries podem ser favoritados",
+    "Solo se pueden marcar como favoritos elementos reproducibles y series"},
 
   // EPG
   {"EPG unavailable", "Guia indisponível", "Guía no disponible"},

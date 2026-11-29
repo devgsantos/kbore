@@ -253,6 +253,7 @@ std::string splitQualityTag(const std::string &name, std::string &tag) {
 const char *dashTypeIcon(StreamType type) {
   switch (type) {
     case StreamType::Favorites: return "heart";
+    case StreamType::Search: return "search";
     case StreamType::Movies: return "movie";
     case StreamType::Series: return "list-details";
     case StreamType::Radio: return "radio";
@@ -1619,6 +1620,7 @@ App::App() : api_(loadConfig()), player_(createPlayerBackend()) {
   setUiLanguage(state_.config.uiLanguage);
   api_ = ParserApiClient(state_.config);
   loadFavoritesForActivePlaylist();
+  clearSearch();
 
   const PlaylistConfig *playlist = activePlaylist();
   setRuntimeEpgOffsetMinutes(playlist ? playlist->epgOffsetMinutes : 0);
@@ -1658,6 +1660,9 @@ App::~App() {
   pendingPlayer_.reset();
   if (vodDetailsThread_.joinable()) {
     vodDetailsThread_.join();
+  }
+  if (searchThread_.joinable()) {
+    searchThread_.join();
   }
 }
 
@@ -2734,12 +2739,12 @@ void App::handleDashboard(Button button) {
         ? selectedPreviewNode()
         : selectedCurrentNode();
 
-      if (!node || node->url.empty()) {
-        state_.message = tr("Only playable items can be favorited");
+      if (!node || !canFavoriteNode(*node)) {
+        state_.message = tr("Only playable items and series can be favorited");
         return;
       }
 
-      toggleFavorite(channelFromNode(*node));
+      toggleFavorite(favoriteChannelForNode(*node));
       normalizeIndexes();
       loadVisibleEpgForChannelList();
       loadSelectedEpg(false, false);
@@ -2749,6 +2754,11 @@ void App::handleDashboard(Button button) {
     if (button == Button::Select) {
       if (state_.focus == FocusColumn::Playlist) {
         openSettingsScreen(kSectionPlaylists, true);
+        return;
+      }
+
+      if (state_.focus == FocusColumn::Types && selectedTypeIsSearch()) {
+        promptSearch();
         return;
       }
 
@@ -2766,6 +2776,7 @@ void App::handleDashboard(Button button) {
         MediaNode *node = selectedCurrentNode();
 
         if (!node) {
+          if (selectedTypeIsSearch()) promptSearch();
           return;
         }
 
@@ -2780,7 +2791,9 @@ void App::handleDashboard(Button button) {
             return;
           }
 
-          if (nodeChildrenAreItems(*node)) {
+          // Search and Favorites groups mix items with series folders: always show them as a list.
+          const bool virtualGroup = state_.nodePath.empty() && (selectedTypeIsSearch() || selectedTypeIsFavorites());
+          if (nodeChildrenAreItems(*node) || virtualGroup) {
             state_.focus = FocusColumn::Channels;
             state_.selectedChannel = 0;
             normalizeIndexes();
@@ -3169,8 +3182,9 @@ bool App::loadCachedPlaylist(const PlaylistConfig &playlist) {
   state_.selectedChannel = 0;
   state_.nodePath.clear();
   loadFavoritesForActivePlaylist();
+  clearSearch();
   if (!state_.manifest.nodes.empty() || !state_.manifest.types.empty()) {
-    state_.selectedType = 1;
+    state_.selectedType = firstContentTypeIndex();
   }
   resetLoadedChannels();
   normalizeIndexes();
@@ -3413,8 +3427,9 @@ void App::updatePlaylistLoad() {
   state_.nodePath.clear();
 
   loadFavoritesForActivePlaylist();
+  clearSearch();
   if (!state_.manifest.nodes.empty() || !state_.manifest.types.empty()) {
-    state_.selectedType = 1;
+    state_.selectedType = firstContentTypeIndex();
   }
   resetLoadedChannels();
   normalizeIndexes();
@@ -4967,6 +4982,7 @@ void App::resetLoadedChannels() {
 std::vector<TypeGroup> App::visibleTypes() const {
   if (usingNodeTree()) {
     std::vector<TypeGroup> groups;
+    groups.push_back(state_.searchTypeGroup);
     groups.push_back(state_.favoritesTypeGroup);
 
     for (const auto &node : state_.manifest.nodes) {
@@ -5057,14 +5073,18 @@ const MediaNode *App::selectedRootNode() const {
     return nullptr;
   }
 
-  const int totalRoots = static_cast<int>(state_.manifest.nodes.size()) + 1;
+  // Rail: 0 = Search, 1 = Favorites, then the playlist roots that are not hidden.
+  const int totalRoots = static_cast<int>(state_.manifest.nodes.size()) + 2;
   int index = std::clamp(state_.selectedType, 0, std::max(0, totalRoots - 1));
 
   if (index == 0) {
+    return &state_.searchRootNode;
+  }
+  if (index == 1) {
     return &state_.favoritesRootNode;
   }
 
-  index -= 1;
+  index -= 2;
   std::vector<int> visibleIndexes;
   for (int i = 0; i < static_cast<int>(state_.manifest.nodes.size()); ++i) {
     if (!isParentalHidden(parentalKeyForNode(state_.manifest.nodes[static_cast<std::size_t>(i)]))) {
@@ -5084,14 +5104,18 @@ MediaNode *App::selectedRootNode() {
     return nullptr;
   }
 
-  const int totalRoots = static_cast<int>(state_.manifest.nodes.size()) + 1;
+  // Rail: 0 = Search, 1 = Favorites, then the playlist roots that are not hidden.
+  const int totalRoots = static_cast<int>(state_.manifest.nodes.size()) + 2;
   int index = std::clamp(state_.selectedType, 0, std::max(0, totalRoots - 1));
 
   if (index == 0) {
+    return &state_.searchRootNode;
+  }
+  if (index == 1) {
     return &state_.favoritesRootNode;
   }
 
-  index -= 1;
+  index -= 2;
   std::vector<int> visibleIndexes;
   for (int i = 0; i < static_cast<int>(state_.manifest.nodes.size()); ++i) {
     if (!isParentalHidden(parentalKeyForNode(state_.manifest.nodes[static_cast<std::size_t>(i)]))) {
@@ -5553,6 +5577,7 @@ MediaNode *App::findNodeById(const std::string &nodeId) {
 
   // Otherwise search the playlist tree first (popped first from the stack), then Favorites.
   std::vector<MediaNode *> stack;
+  stack.push_back(&state_.searchRootNode);
   stack.push_back(&state_.favoritesRootNode);
   for (auto it = state_.manifest.nodes.rbegin(); it != state_.manifest.nodes.rend(); ++it) {
     stack.push_back(&*it);
@@ -5905,6 +5930,83 @@ void App::loadFavoritesForActivePlaylist() {
   rebuildFavoritesNode();
 }
 
+namespace {
+
+constexpr const char *kSeriesFavoriteUrlPrefix = "kbore://series/";
+
+bool isSeriesFavoriteChannel(const Channel &channel) {
+  return channel.url.rfind(kSeriesFavoriteUrlPrefix, 0) == 0;
+}
+
+// Content types in rail order, used to group Favorites and Search results.
+const std::vector<std::pair<StreamType, const char *>> &virtualRootGroups() {
+  static const std::vector<std::pair<StreamType, const char *>> groups = {
+    {StreamType::Live, "Live TV"},
+    {StreamType::Movies, "Movies"},
+    {StreamType::Series, "Series"},
+    {StreamType::Radio, "Radio"},
+  };
+  return groups;
+}
+
+MediaNode makeVirtualFolder(const std::string &id, const std::string &title, const std::string &type, std::vector<MediaNode> children) {
+  MediaNode folder;
+  folder.id = id;
+  folder.title = title;
+  folder.name = title;
+  folder.type = type;
+  folder.kind = "folder";
+  folder.totalItems = static_cast<int>(children.size());
+  folder.totalChannels = folder.totalItems;
+  folder.childCount = folder.totalItems;
+  folder.hasChildren = !children.empty();
+  folder.playable = false;
+  folder.children = std::move(children);
+  return folder;
+}
+
+// "All" first, then one folder per content type that has entries (labels are translated when drawn).
+std::vector<MediaNode> groupVirtualNodes(const std::string &idPrefix, const char *allTitle, const std::vector<MediaNode> &nodes) {
+  std::vector<MediaNode> folders;
+  if (nodes.empty()) {
+    return folders;
+  }
+  folders.push_back(makeVirtualFolder(idPrefix + "all__", allTitle, "favorites", nodes));
+  for (const auto &group : virtualRootGroups()) {
+    std::vector<MediaNode> members;
+    for (const MediaNode &node : nodes) {
+      if (streamTypeFromString(node.type) == group.first) members.push_back(node);
+    }
+    if (!members.empty()) {
+      folders.push_back(makeVirtualFolder(idPrefix + toString(group.first) + "__", group.second, toString(group.first), std::move(members)));
+    }
+  }
+  return folders;
+}
+
+// Keeps folder children already loaded (e.g. a favorite series' episodes) when a virtual tree is
+// rebuilt, so re-entering it does not show an empty folder.
+void collectLoadedFolders(const MediaNode &node, std::map<std::string, std::vector<MediaNode>> &out) {
+  for (const MediaNode &child : node.children) {
+    if (!child.children.empty() && child.id.rfind("__", 0) != 0) {
+      out.emplace(child.id, child.children);
+    }
+    collectLoadedFolders(child, out);
+  }
+}
+
+void restoreLoadedFolders(MediaNode &node, const std::map<std::string, std::vector<MediaNode>> &loaded) {
+  for (MediaNode &child : node.children) {
+    if (child.children.empty()) {
+      auto found = loaded.find(child.id);
+      if (found != loaded.end()) child.children = found->second;
+    }
+    restoreLoadedFolders(child, loaded);
+  }
+}
+
+} // namespace
+
 void App::rebuildFavoritesNode() {
   const int total = static_cast<int>(state_.favoriteChannels.size());
 
@@ -5913,6 +6015,7 @@ void App::rebuildFavoritesNode() {
   state_.favoritesTypeGroup.label = "Favorites";
   state_.favoritesTypeGroup.totalChannels = total;
 
+  // Legacy (non node-tree) playlists keep a single "All Favorites" category.
   Category all;
   all.id = "__favorites_all__";
   all.name = total > 0 ? "All Favorites" : "No favorites yet";
@@ -5920,40 +6023,36 @@ void App::rebuildFavoritesNode() {
   all.type = StreamType::Favorites;
   state_.favoritesTypeGroup.categories.push_back(all);
 
-  MediaNode folder;
-  folder.id = "__favorites_all__";
-  folder.title = total > 0 ? "All Favorites" : "No favorites yet";
-  folder.name = folder.title;
-  folder.type = "favorites";
-  folder.kind = "folder";
-  folder.group = "Favorites";
-  folder.totalItems = total;
-  folder.totalChannels = total;
-  folder.childCount = total;
-  folder.hasChildren = total > 0;
-  folder.playable = false;
-
+  std::vector<MediaNode> nodes;
+  nodes.reserve(state_.favoriteChannels.size());
   for (const Channel &channel : state_.favoriteChannels) {
     MediaNode item;
-    item.id = channel.id;
     item.title = channel.name;
     item.name = channel.name;
     item.type = toString(channel.type);
-    item.kind = "item";
-    item.url = channel.url;
     item.logo = channel.logo;
     item.group = channel.group.empty() ? "Favorites" : channel.group;
     item.groupId = channel.groupId;
-    item.tvgId = channel.tvgId;
-    item.tvgName = channel.tvgName;
-    item.streamId = channel.streamId;
-    item.totalItems = 0;
-    item.totalChannels = 0;
-    item.childCount = 0;
-    item.hasChildren = false;
-    item.playable = true;
-    folder.children.push_back(std::move(item));
+    if (isSeriesFavoriteChannel(channel)) {
+      // A favorite series is its folder in the playlist tree: opening it loads the episodes.
+      item.id = channel.streamId;
+      item.kind = "folder";
+      item.hasChildren = true;
+      item.playable = false;
+    } else {
+      item.id = channel.id;
+      item.kind = "item";
+      item.url = channel.url;
+      item.tvgId = channel.tvgId;
+      item.tvgName = channel.tvgName;
+      item.streamId = channel.streamId;
+      item.playable = true;
+    }
+    nodes.push_back(std::move(item));
   }
+
+  std::map<std::string, std::vector<MediaNode>> loaded;
+  collectLoadedFolders(state_.favoritesRootNode, loaded);
 
   state_.favoritesRootNode = MediaNode{};
   state_.favoritesRootNode.id = "__favorites_root__";
@@ -5963,10 +6062,242 @@ void App::rebuildFavoritesNode() {
   state_.favoritesRootNode.kind = "folder";
   state_.favoritesRootNode.totalItems = total;
   state_.favoritesRootNode.totalChannels = total;
-  state_.favoritesRootNode.childCount = 1;
   state_.favoritesRootNode.hasChildren = true;
   state_.favoritesRootNode.playable = false;
-  state_.favoritesRootNode.children.push_back(std::move(folder));
+  state_.favoritesRootNode.children = groupVirtualNodes("__favorites_", "All Favorites", nodes);
+  if (state_.favoritesRootNode.children.empty()) {
+    state_.favoritesRootNode.children.push_back(makeVirtualFolder("__favorites_all__", "No favorites yet", "favorites", {}));
+  }
+  state_.favoritesRootNode.childCount = static_cast<int>(state_.favoritesRootNode.children.size());
+  restoreLoadedFolders(state_.favoritesRootNode, loaded);
+  filteredChildrenCache_ = {};
+}
+
+bool App::canFavoriteNode(const MediaNode &node) const {
+  if (node.playable || !node.url.empty()) {
+    return true;
+  }
+  if (!nodeCanHaveChildren(node) || streamTypeFromString(node.type) != StreamType::Series || node.id.rfind("__", 0) == 0) {
+    return false;
+  }
+  // A series folder directly under the Series root is a category, not a show.
+  for (const MediaNode &root : state_.manifest.nodes) {
+    for (const MediaNode &category : root.children) {
+      if (category.id == node.id) return false;
+    }
+  }
+  return true;
+}
+
+Channel App::favoriteChannelForNode(const MediaNode &node) const {
+  if (node.playable || !node.url.empty() || !nodeCanHaveChildren(node)) {
+    return channelFromNode(node);
+  }
+  Channel channel;
+  channel.id = node.id;
+  channel.name = node.title.empty() ? node.name : node.title;
+  channel.url = std::string(kSeriesFavoriteUrlPrefix) + node.id;
+  channel.logo = node.logo;
+  channel.group = node.group;
+  channel.groupId = node.groupId;
+  channel.streamId = node.id;
+  channel.type = StreamType::Series;
+  return channel;
+}
+
+bool App::isFavoriteNode(const MediaNode &node) const {
+  return canFavoriteNode(node) && isFavorite(favoriteChannelForNode(node));
+}
+
+// ---- Search ----------------------------------------------------------------------------------
+
+void App::clearSearch() {
+  state_.searchQuery.clear();
+  state_.searchLoading = false;
+  state_.searchRootNode = MediaNode{};
+  state_.searchRootNode.id = "__search_root__";
+  state_.searchRootNode.title = "Search";
+  state_.searchRootNode.name = "Search";
+  state_.searchRootNode.type = "search";
+  state_.searchRootNode.kind = "folder";
+  state_.searchTypeGroup = TypeGroup{};
+  state_.searchTypeGroup.id = StreamType::Search;
+  state_.searchTypeGroup.label = "Search";
+  filteredChildrenCache_ = {};
+}
+
+void App::promptSearch() {
+  if (!usingNodeTree() || !activePlaylist()) {
+    state_.message = tr("No playlist loaded");
+    return;
+  }
+  if (state_.searchLoading) {
+    state_.message = tr("Searching...");
+    return;
+  }
+  const std::string query = trimText(requestTextInput(tr("Search channels, movies and series"), state_.searchQuery, 80));
+  if (query.empty()) {
+    return;  // Cancelled: keep the previous results.
+  }
+  if (query.size() < 2) {
+    state_.message = tr("Type at least 2 characters");
+    return;
+  }
+  startSearch(query);
+}
+
+void App::startSearch(const std::string &query) {
+  const PlaylistConfig *playlist = activePlaylist();
+  if (!playlist) {
+    return;
+  }
+  if (searchThread_.joinable()) {
+    searchThread_.join();  // Only reached after the previous search was collected.
+  }
+
+  state_.searchQuery = query;
+  state_.searchLoading = true;
+  state_.message = tr("Searching...");
+
+  const Config config = state_.config;
+  const std::string sourceUrl = state_.manifest.source.empty() ? playlist->sourceUrl() : state_.manifest.source;
+  const Provider provider = state_.manifest.provider;
+  {
+    std::lock_guard<std::mutex> lock(searchMutex_);
+    searchDone_ = false;
+    searchFailed_ = false;
+    searchError_.clear();
+    searchResults_.clear();
+    searchJobQuery_ = query;
+    searchJobManifestId_ = state_.manifest.id;
+  }
+
+  searchThread_ = std::thread([this, config, sourceUrl, provider, query]() {
+    // One request per content type: the parser sorts results by type, so a single page would be
+    // filled by live channels and movies and drop the series. Sequential, to keep network use low.
+    constexpr int kPerTypeLimit = 50;
+    std::vector<MediaNode> results;
+    std::string error;
+    int succeeded = 0;
+    ParserApiClient api(config);
+    for (const char *type : {"live", "radio", "movies", "series"}) {
+      try {
+        NodeChildrenPage page = api.searchNodes(sourceUrl, provider, query, type, 1, kPerTypeLimit);
+        for (MediaNode &node : page.items) {
+          if (node.type.empty()) node.type = type;
+          results.push_back(std::move(node));
+        }
+        ++succeeded;
+      } catch (const std::exception &ex) {
+        error = ex.what();
+        std::printf("[KBORE][SEARCH] %s failed: %s\n", type, ex.what());
+      }
+    }
+    if (succeeded > 0) error.clear();
+    std::lock_guard<std::mutex> lock(searchMutex_);
+    searchResults_ = std::move(results);
+    searchFailed_ = !error.empty();
+    searchError_ = error;
+    searchDone_ = true;
+  });
+}
+
+void App::updateSearchLoad() {
+  std::vector<MediaNode> results;
+  std::string manifestId;
+  std::string query;
+  bool failed = false;
+  {
+    std::lock_guard<std::mutex> lock(searchMutex_);
+    if (!searchDone_) {
+      return;
+    }
+    searchDone_ = false;
+    results.swap(searchResults_);
+    manifestId = searchJobManifestId_;
+    query = searchJobQuery_;
+    failed = searchFailed_;
+  }
+  if (searchThread_.joinable()) {
+    searchThread_.join();
+  }
+  state_.searchLoading = false;
+  if (manifestId != state_.manifest.id || query != state_.searchQuery) {
+    return;  // The playlist changed meanwhile.
+  }
+  if (failed) {
+    state_.message = tr("Search failed");
+    return;
+  }
+  rebuildSearchNode(results);
+}
+
+void App::rebuildSearchNode(const std::vector<MediaNode> &results) {
+  // Parental control: never show results from a hidden or locked section (type root) or category.
+  // Rules are keyed manifestId:type:nodeId on roots and their first-level categories; search results
+  // carry those ids in parentIds. Category ids are matched regardless of type, because Xtream search
+  // reports radio-like live channels as "radio/category/N" while the rule sits on "live/category/N".
+  const std::string rulePrefix = state_.manifest.id + ":";
+  std::set<std::string> blockedIds;
+  std::set<std::string> blockedCategorySuffixes;
+  for (const auto &rule : state_.config.parentalRules) {
+    if (rule.second == ParentalRule::None || rule.first.rfind(rulePrefix, 0) != 0) continue;
+    const std::string rest = rule.first.substr(rulePrefix.size());
+    const std::size_t colon = rest.find(':');
+    if (colon == std::string::npos) continue;
+    const std::string id = rest.substr(colon + 1);
+    blockedIds.insert(id);
+    const std::size_t category = id.find("/category/");
+    if (category != std::string::npos) blockedCategorySuffixes.insert(id.substr(category));
+  }
+  std::set<StreamType> rootTypes;
+  std::set<StreamType> blockedTypes;
+  for (const MediaNode &root : state_.manifest.nodes) {
+    const StreamType type = streamTypeFromString(root.type);
+    rootTypes.insert(type);
+    if (parentalRuleForKey(parentalKeyForNode(root)) != ParentalRule::None) blockedTypes.insert(type);
+  }
+  auto isBlocked = [&](const MediaNode &node) {
+    StreamType type = streamTypeFromString(node.type);
+    if (type == StreamType::Radio && !rootTypes.count(StreamType::Radio)) type = StreamType::Live;
+    if (blockedTypes.count(type)) return true;
+    for (const std::string &parentId : node.parentIds) {
+      if (blockedIds.count(parentId)) return true;
+      const std::size_t category = parentId.find("/category/");
+      if (category != std::string::npos && blockedCategorySuffixes.count(parentId.substr(category))) return true;
+    }
+    return false;
+  };
+  std::vector<MediaNode> accepted;
+  accepted.reserve(results.size());
+  for (const MediaNode &node : results) {
+    if (!isBlocked(node)) accepted.push_back(node);
+  }
+
+  {
+    const std::string query = state_.searchQuery;
+    clearSearch();
+    state_.searchQuery = query;
+  }
+  state_.searchRootNode.children = groupVirtualNodes("__search_", "All results", accepted);
+  state_.searchRootNode.hasChildren = !state_.searchRootNode.children.empty();
+  state_.searchRootNode.childCount = static_cast<int>(state_.searchRootNode.children.size());
+  state_.searchRootNode.totalItems = static_cast<int>(accepted.size());
+  state_.searchTypeGroup.totalChannels = static_cast<int>(accepted.size());
+
+  state_.message = accepted.empty()
+    ? tr("No results for ") + state_.searchQuery
+    : std::to_string(accepted.size()) + tr(" results");
+
+  if (selectedTypeIsSearch()) {
+    state_.nodePath.clear();
+    state_.selectedCategory = 0;
+    state_.selectedChannel = 0;
+    state_.focus = accepted.empty() ? FocusColumn::Types : FocusColumn::Channels;
+    normalizeIndexes();
+    loadVisibleEpgForChannelList();
+    loadSelectedEpg(false, false);
+  }
 }
 
 std::string App::favoriteIdForChannel(const Channel &channel) const {
@@ -6037,7 +6368,7 @@ bool App::toggleFavorite(const Channel &input) {
     state_.favoriteChannels.erase(existing);
     state_.favoriteIds.erase(channel.id);
     rebuildFavoritesNode();
-    if (selectedTypeIsFavorites()) {
+    if (selectedTypeIsFavorites() && !usingNodeTree()) {
       state_.loadedChannels = state_.favoriteChannels;
       state_.loadedTotal = static_cast<int>(state_.loadedChannels.size());
       state_.loadedTotalPages = 1;
@@ -6065,7 +6396,15 @@ bool App::toggleFavorite(const Channel &input) {
 }
 
 bool App::selectedTypeIsFavorites() const {
-  return state_.hasManifest && state_.selectedType == 0;
+  return state_.hasManifest && state_.selectedType == (usingNodeTree() ? 1 : 0);
+}
+
+bool App::selectedTypeIsSearch() const {
+  return usingNodeTree() && state_.selectedType == 0;
+}
+
+int App::firstContentTypeIndex() const {
+  return usingNodeTree() ? 2 : 1;
 }
 
 bool App::favoritesRootSelected() const {
@@ -6200,6 +6539,7 @@ void App::render() {
   drainFinishedNodeLoads();
   drainFinishedEpg();
   updateVodDetailsLoad();
+  updateSearchLoad();
   gfx_.beginFrame();
 
   if (splashVisible_) {
@@ -6357,20 +6697,47 @@ void App::renderDashboardGraphic() {
 
   // Logos and covers keep their aspect ratio inside the slot (posters are 2:3, channel logos
   // vary); folders without their own image (seasons, plain groups) show a folder icon.
-  auto drawLogoOrFallback = [&](const Channel &channel, int x, int y, int w, int h, bool folder = false) {
-    if (!channel.logo.empty()) {
-      const Bitmap *bitmap = imageCache_.peek(channel.logo);
-      if (bitmap && bitmap->valid()) {
-        const float scale = std::min(static_cast<float>(w) / bitmap->width, static_cast<float>(h) / bitmap->height);
-        const int dw = std::max(1, static_cast<int>(bitmap->width * scale));
-        const int dh = std::max(1, static_cast<int>(bitmap->height * scale));
-        if (dw < w - 2 || dh < h - 2) gfx_.fillRoundRect(x, y, w, h, 10, rgb(17, 27, 49));
-        gfx_.drawImage(*bitmap, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
-        return;
-      }
+  // Nearest image up the open path (season -> series -> category): episodes without an image of
+  // their own, or whose image fails to load, show their series' cover instead.
+  std::string inheritedLogo;
+  if (usingNodeTree()) {
+    const MediaNode *node = selectedRootNode();
+    if (node && !node->logo.empty()) inheritedLogo = node->logo;
+    for (int index : state_.nodePath) {
+      if (!node || node->children.empty()) break;
+      const int safeIndex = std::clamp(index, 0, static_cast<int>(node->children.size()) - 1);
+      node = &node->children[static_cast<std::size_t>(safeIndex)];
+      if (!node->logo.empty()) inheritedLogo = node->logo;
+    }
+    if (!currentNodeChildrenAreItems()) {
+      if (const MediaNode *selected = selectedCurrentNode(); selected && !selected->logo.empty()) inheritedLogo = selected->logo;
+    }
+  }
 
-      // Queue logo decoding/download without blocking list navigation.
-      imageCache_.request(channel.logo);
+  // Draws url aspect-fitted; false while it is not decoded yet (queued) or when it failed.
+  auto drawImageUrl = [&](const std::string &url, int x, int y, int w, int h) {
+    if (url.empty()) return false;
+    const Bitmap *bitmap = imageCache_.peek(url);
+    if (bitmap && bitmap->valid()) {
+      const float scale = std::min(static_cast<float>(w) / bitmap->width, static_cast<float>(h) / bitmap->height);
+      const int dw = std::max(1, static_cast<int>(bitmap->width * scale));
+      const int dh = std::max(1, static_cast<int>(bitmap->height * scale));
+      if (dw < w - 2 || dh < h - 2) gfx_.fillRoundRect(x, y, w, h, 10, rgb(17, 27, 49));
+      gfx_.drawImage(*bitmap, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+      return true;
+    }
+    // Queue logo decoding/download without blocking list navigation (no-op once failed).
+    imageCache_.request(url);
+    return false;
+  };
+
+  auto drawLogoOrFallback = [&](const Channel &channel, int x, int y, int w, int h, bool folder = false, const std::string &fallbackLogo = std::string()) {
+    if (drawImageUrl(channel.logo, x, y, w, h)) {
+      return;
+    }
+    const bool ownImageUnavailable = channel.logo.empty() || imageCache_.hasFailed(channel.logo);
+    if (ownImageUnavailable && fallbackLogo != channel.logo && drawImageUrl(fallbackLogo, x, y, w, h)) {
+      return;
     }
 
     // Placeholder tile with the type (or folder) icon.
@@ -6466,6 +6833,9 @@ void App::renderDashboardGraphic() {
         categoriesSubtitle = tr(parentName);
       }
     }
+    if (selectedTypeIsSearch() && state_.nodePath.empty() && !state_.searchQuery.empty()) {
+      categoriesSubtitle = "\"" + state_.searchQuery + "\"";
+    }
   }
 
   const int categoryTotal = categoriesFromNodes ? static_cast<int>(nodeChildren.size()) : static_cast<int>(categories.size());
@@ -6488,6 +6858,52 @@ void App::renderDashboardGraphic() {
     if (categoryTotal > 0) meta += (meta.empty() ? "" : " - ") + std::to_string(categoryTotal);
     meta = Graphics::fitText(meta, 20);
     gfx_.drawTextSize(meta, kDashCatX + kDashCatW - 20 - gfx_.textWidthSize(meta, 13), kDashBodyY + 21, 13, muted, false);
+  }
+
+  // Word-wrapped paragraph; returns the y below the last line.
+  auto drawWrapped = [&](const std::string &value, int x, int y, int maxW, int size, Color color, bool bold) {
+    std::string line;
+    std::size_t pos = 0;
+    const std::string textValue = Graphics::fitText(value, 400);
+    while (pos <= textValue.size()) {
+      std::size_t next = textValue.find(' ', pos);
+      if (next == std::string::npos) next = textValue.size();
+      const std::string word = textValue.substr(pos, next - pos);
+      const std::string candidate = line.empty() ? word : line + " " + word;
+      if (!line.empty() && gfx_.textWidthSize(candidate, size, bold) > maxW) {
+        gfx_.drawTextSize(line, x, y, size, color, bold);
+        y += size + 8;
+        line = word;
+      } else {
+        line = candidate;
+      }
+      pos = next + 1;
+    }
+    if (!line.empty()) {
+      gfx_.drawTextSize(line, x, y, size, color, bold);
+      y += size + 8;
+    }
+    return y;
+  };
+
+  if (selectedTypeIsSearch() && categoryTotal == 0) {
+    const int x = kDashCatX + 24;
+    const int maxW = kDashCatW - 48;
+    int y = kDashRowsY + 18;
+    gfx_.fillRoundRect(x, y, 52, 52, 16, kSetRowFocus);
+    gfx_.drawIcon("search", x + 14, y + 14, 24, accent);
+    y += 72;
+    if (state_.searchLoading) {
+      y = drawWrapped(tr("Searching..."), x, y, maxW, 18, text, true);
+      drawWrapped("\"" + state_.searchQuery + "\"", x, y + 4, maxW, 14, muted, false);
+    } else if (state_.searchQuery.empty()) {
+      y = drawWrapped(tr("Search"), x, y, maxW, 18, text, true);
+      y = drawWrapped(tr("Find channels, movies and series in this playlist."), x, y + 4, maxW, 14, muted, false);
+      drawWrapped(tr("Press A to type a search."), x, y + 10, maxW, 14, textSoft, true);
+    } else {
+      y = drawWrapped(std::string(tr("No results for ")) + "\"" + state_.searchQuery + "\"", x, y, maxW, 18, text, true);
+      drawWrapped(tr("Press A to search again."), x, y + 6, maxW, 14, textSoft, true);
+    }
   }
 
   const int catStart = windowStart(state_.selectedCategory, categoryTotal, kDashCatRows);
@@ -6565,7 +6981,10 @@ void App::renderDashboardGraphic() {
     view.name = splitQualityTag(ch.name, view.quality);
     view.live = ch.type == StreamType::Live && !folder;
     view.poster = ch.type == StreamType::Movies || ch.type == StreamType::Series;
-    if (folder) {
+    if (folder && childCount <= 0) {
+      // Not opened yet (e.g. a series from Search or Favorites): the size is unknown.
+      view.subtitle = ch.type == StreamType::Series ? tr("Series") : tr("Folder");
+    } else if (folder) {
       view.subtitle = tr("Folder - ") + std::to_string(childCount) + tr(" items");
     } else if (!playable) {
       view.subtitle = tr("Empty");
@@ -6605,9 +7024,9 @@ void App::renderDashboardGraphic() {
     std::snprintf(number, sizeof(number), "%03d", index + 1);
     gfx_.drawTextSize(number, x + 10, y + 22, 13, focused ? rgb(185, 198, 224) : rgb(127, 141, 176), false);
     if (view.poster) {
-      drawLogoOrFallback(view.channel, x + 50, y + 6, 54, 50, view.folder);
+      drawLogoOrFallback(view.channel, x + 50, y + 6, 54, 50, view.folder, inheritedLogo);
     } else {
-      drawLogoOrFallback(view.channel, x + 50, y + 11, 54, 40, view.folder);
+      drawLogoOrFallback(view.channel, x + 50, y + 11, 54, 40, view.folder, inheritedLogo);
     }
 
     const int textX = x + 118;
@@ -6635,7 +7054,7 @@ void App::renderDashboardGraphic() {
       constexpr int kPad = 10;
       const int posterH = kDashGridCardH - kPad * 2;
       const int posterW = posterH * 2 / 3;
-      drawLogoOrFallback(view.channel, x + kPad, y + kPad, posterW, posterH, view.folder);
+      drawLogoOrFallback(view.channel, x + kPad, y + kPad, posterW, posterH, view.folder, inheritedLogo);
       const int textX = x + kPad + posterW + 14;
       const int textW = x + kDashGridCardW - 40 - textX;
       std::string line1, line2;
@@ -6673,7 +7092,7 @@ void App::renderDashboardGraphic() {
       if (view.favorite) gfx_.drawIcon("heart-filled", x + kDashGridCardW - 34, y + 14, 20, rgb(244, 114, 182));
       return;
     }
-    drawLogoOrFallback(view.channel, x + 14, y + 14, 80, 56, view.folder);
+    drawLogoOrFallback(view.channel, x + 14, y + 14, 80, 56, view.folder, inheritedLogo);
     const std::string name = Graphics::fitText(view.name, 18);
     gfx_.drawTextSize(name, x + 106, y + 16, 16, text, focused);
     drawQualityChip(view.quality, x + 106, y + 44);
@@ -6688,7 +7107,9 @@ void App::renderDashboardGraphic() {
     if (usingNodeTree()) {
       const MediaNode *node = nodePreview[static_cast<std::size_t>(index)];
       const bool folder = nodeCanHaveChildren(*node);
-      return makeItemView(channelFromNode(*node), folder, nodeCount(*node), node->playable || !node->url.empty());
+      ItemView view = makeItemView(channelFromNode(*node), folder, nodeCount(*node), node->playable || !node->url.empty());
+      view.favorite = isFavoriteNode(*node);
+      return view;
     }
     return makeItemView(state_.loadedChannels[static_cast<std::size_t>(index)], false, 0, true);
   };
@@ -6716,12 +7137,12 @@ void App::renderDashboardGraphic() {
     }
   }
 
-  if (itemCount == 0) {
+  if (itemCount == 0 && !(selectedTypeIsSearch() && categoryTotal == 0)) {
     gfx_.drawTextSize(usingNodeTree() ? tr("Select a folder or item") : tr("Select a category"), kDashChanX + 40, kDashBodyY + 190, 20, textSoft, true);
     gfx_.drawTextSize(tr("Press A to open it"), kDashChanX + 40, kDashBodyY + 222, 15, muted, false);
   }
 
-  const bool itemListLoading = state_.channelListLoading && (usingNodeTree() || channelPanelLoading);
+  const bool itemListLoading = (state_.channelListLoading && (usingNodeTree() || channelPanelLoading)) || state_.searchLoading;
   if (itemListLoading) {
     const char spinnerChars[4] = {'|', '/', '-', '\\'};
     std::string spinner(1, spinnerChars[static_cast<int>((nowMs() / 140) % 4)]);
@@ -6731,7 +7152,7 @@ void App::renderDashboardGraphic() {
     gfx_.fillRoundRect(badgeX, badgeY, badgeW, 34, 17, rgb(17, 27, 49));
     gfx_.strokeRoundRect(badgeX, badgeY, badgeW, 34, 17, rgba(0, 191, 255, 115), 1);
     gfx_.drawTextSize(spinner, badgeX + 16, badgeY + 7, 16, accent, true);
-    gfx_.drawTextSize(tr("Loading items"), badgeX + 40, badgeY + 8, 14, text, true);
+    gfx_.drawTextSize(state_.searchLoading ? tr("Searching...") : tr("Loading items"), badgeX + 40, badgeY + 8, 14, text, true);
   }
 
   // Info strip ----------------------------------------------------------------
@@ -6757,7 +7178,7 @@ void App::renderDashboardGraphic() {
       displayChannel.logo = details->posterUrl;
     }
 
-    drawLogoOrFallback(displayChannel, kDashRailX + 16, kDashInfoY + 11, 96, 56);
+    drawLogoOrFallback(displayChannel, kDashRailX + 16, kDashInfoY + 11, 96, 56, false, inheritedLogo);
     const std::string footerTitle = details && !details->title.empty()
       ? details->title
       : resolvedDetailsChannel.name;
@@ -6810,7 +7231,7 @@ void App::renderDashboardGraphic() {
       hints = {{"A", tr("Switch playlist")}, {"+", tr("Settings")}};
       break;
     case FocusColumn::Types:
-      hints = {{"A", tr("Open")}, {"+", tr("Settings")}};
+      hints = {{"A", selectedTypeIsSearch() ? tr("Search") : tr("Open")}, {"+", tr("Settings")}};
       break;
     case FocusColumn::Categories:
       hints = {{"A", tr("Open")}, {"+", tr("Settings")}};
@@ -6818,11 +7239,15 @@ void App::renderDashboardGraphic() {
       break;
     case FocusColumn::Channels: {
       bool folderFocused = false;
+      bool favoritable = !usingNodeTree();
       if (usingNodeTree() && state_.selectedChannel >= 0 && state_.selectedChannel < itemCount) {
-        if (const MediaNode *node = nodePreview[static_cast<std::size_t>(state_.selectedChannel)]) folderFocused = nodeCanHaveChildren(*node);
+        if (const MediaNode *node = nodePreview[static_cast<std::size_t>(state_.selectedChannel)]) {
+          folderFocused = nodeCanHaveChildren(*node);
+          favoritable = canFavoriteNode(*node);
+        }
       }
       hints = {{"A", folderFocused ? tr("Open") : tr("Watch")}};
-      if (!folderFocused) hints.push_back({"Y", tr("Favorite")});
+      if (favoritable) hints.push_back({"Y", tr("Favorite")});
       hints.push_back({"X", state_.channelGridView ? tr("List view") : tr("Grid view")});
       hints.push_back({"LRS", tr("Skip 10")});
       hints.push_back({"+", tr("Settings")});
@@ -7738,6 +8163,7 @@ std::string App::typeIcon(StreamType type, bool unicodeIcons) {
       case StreamType::Series: return "▣";
       case StreamType::Radio: return "♪";
       case StreamType::Favorites: return "★";
+      case StreamType::Search: return "?";
     }
   }
 
@@ -7747,6 +8173,7 @@ std::string App::typeIcon(StreamType type, bool unicodeIcons) {
     case StreamType::Series: return "[SER]";
     case StreamType::Radio: return "[RAD]";
     case StreamType::Favorites: return "[*]";
+    case StreamType::Search: return "[?]";
   }
   return "[ ]";
 }
