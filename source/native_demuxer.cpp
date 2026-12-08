@@ -1095,6 +1095,13 @@ void NativeDemuxer::startReader() {
   }
   impl_->videoStreamIndex = video_.exists ? video_.index : -1;
   impl_->readerStop = false;
+  // Stopping the reader interrupts its read, and AVIOContext keeps that AVERROR_EXIT as a sticky
+  // error: after a seek every read failed with "Immediate exit requested" until the reader gave
+  // up. Clear it before reading again.
+  if (impl_->format->pb && impl_->format->pb->error == AVERROR_EXIT) {
+    impl_->format->pb->error = 0;
+    impl_->format->pb->eof_reached = 0;
+  }
   endIoGuard();
 
   Impl *impl = impl_;
@@ -1192,6 +1199,16 @@ void NativeDemuxer::startReader() {
       if (ret == AVERROR(EAGAIN)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         continue;
+      }
+
+      // An interrupt nobody asked for (a stale one left on the IO context): clear and retry.
+      if (ret == AVERROR_EXIT && impl->format->pb && impl->format->pb->error == AVERROR_EXIT) {
+        impl->format->pb->error = 0;
+        impl->format->pb->eof_reached = 0;
+        if (++consecutiveErrors < kMaxConsecutiveErrors) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(20));
+          continue;
+        }
       }
 
       // Live streams hit transient network errors; keep trying for a while before giving up.
