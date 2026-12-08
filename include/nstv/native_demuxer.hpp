@@ -47,6 +47,11 @@ public:
   int64_t startTimeMs() const;
   bool canSeek() const;
   bool seekToMs(int64_t positionMs);
+  // Non-blocking seek done by the reader thread. A newer request replaces the target and
+  // interrupts the one in progress: only the latest seek runs, requests never pile up.
+  void requestSeek(int64_t positionMs);
+  // 1: requested seek still running; 0: done (or none); <0: the last seek failed (see error()).
+  int seekStatus();
 
   // Guard FFmpeg network/demux operations so VOD seek/read cannot lock the UI.
   void beginIoGuard(int timeoutMs);

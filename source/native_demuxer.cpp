@@ -48,6 +48,14 @@ struct NativeDemuxer::Impl {
   long long lastEmptyLogMs = 0;    // guarded by queueMutex
   int64_t firstQueuedVideoMs = -1; // guarded by queueMutex: before anything was handed out
   std::atomic<int> emptyEvents{0};
+
+  // Seek handed to the reader thread (NativeDemuxer::requestSeek). Latest request wins.
+  std::atomic<bool> seekPending{false};   // a request the reader has not picked up yet
+  std::atomic<unsigned> seekGeneration{0};
+  std::atomic<long long> seekDeadlineMs{0};
+  int64_t pendingSeekUs = 0;              // guarded by queueMutex
+  int seekState = 0;                      // guarded by queueMutex: 1 running, 0 done, <0 failed
+  std::string seekError;                  // guarded by queueMutex
 };
 
 int64_t packetPtsMs(AVFormatContext *format, const AVPacket *packet) {
@@ -82,7 +90,14 @@ int demuxInterruptCallback(void *opaque) {
   }
 
   if (impl->abortRequested.load(std::memory_order_relaxed) ||
-      impl->readerStop.load(std::memory_order_relaxed)) {
+      impl->readerStop.load(std::memory_order_relaxed) ||
+      impl->seekPending.load(std::memory_order_relaxed)) {
+    impl->ioInterrupted = true;
+    return 1;
+  }
+
+  const long long seekDeadline = impl->seekDeadlineMs.load(std::memory_order_relaxed);
+  if (seekDeadline > 0 && steadyNowMs() >= seekDeadline) {
     impl->ioInterrupted = true;
     return 1;
   }
@@ -1072,6 +1087,58 @@ bool NativeDemuxer::seekToMs(int64_t positionMs) {
 #endif
 }
 
+void NativeDemuxer::requestSeek(int64_t positionMs) {
+#ifdef NSTV_USE_FFMPEG
+  if (!impl_ || !impl_->format || !open_) {
+    return;
+  }
+  positionMs = std::max<int64_t>(0, positionMs);
+  const int64_t duration = durationMs();
+  if (duration > 0 && positionMs > duration) {
+    positionMs = duration;
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(impl_->queueMutex);
+    for (AVPacket *packet : impl_->queue) {
+      av_packet_free(&packet);
+    }
+    impl_->queue.clear();
+    impl_->queuedBytes = 0;
+    impl_->lastQueuedVideoMs = -1;
+    impl_->lastTakenVideoMs = -1;
+    impl_->firstQueuedVideoMs = -1;
+    impl_->pendingSeekUs = av_rescale(positionMs + startTimeMs(), AV_TIME_BASE, 1000);
+    impl_->seekState = 1;
+    impl_->seekError.clear();
+    ++impl_->seekGeneration;
+    impl_->seekPending = true;  // also interrupts the read or seek the reader is blocked in
+    impl_->queueCv.notify_all();
+  }
+
+  if (!impl_->reader.joinable()) {
+    startReader();
+  }
+#else
+  (void)positionMs;
+#endif
+}
+
+int NativeDemuxer::seekStatus() {
+#ifdef NSTV_USE_FFMPEG
+  if (!impl_) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(impl_->queueMutex);
+  if (impl_->seekState < 0) {
+    error_ = "NativeDemuxer could not seek: " + impl_->seekError;
+  }
+  return impl_->seekState;
+#else
+  return 0;
+#endif
+}
+
 /*
   Network reads run on their own thread, like any streaming player (a browser's hls.js fetches
   segments in the background too). They used to run inside update() on the render thread, bounded
@@ -1080,6 +1147,71 @@ bool NativeDemuxer::seekToMs(int64_t positionMs) {
   every attempt was aborted and live HLS froze after its first segment. The reader keeps a bounded
   queue filled; decoding takes packets from it without blocking.
 */
+#ifdef NSTV_USE_FFMPEG
+namespace {
+
+// An interrupted read leaves AVERROR_EXIT on the AVIOContext as a sticky error; every later read
+// fails with "Immediate exit requested" until it is cleared.
+void clearStickyInterrupt(NativeDemuxer::Impl *impl) {
+  if (impl->format && impl->format->pb && impl->format->pb->error == AVERROR_EXIT) {
+    impl->format->pb->error = 0;
+    impl->format->pb->eof_reached = 0;
+  }
+}
+
+// Runs on the reader thread. If a newer seek arrives meanwhile the interrupt callback cuts this
+// one short and the reader picks up the new target on its next turn.
+void runPendingSeek(NativeDemuxer::Impl *impl) {
+  int64_t targetUs = 0;
+  {
+    std::lock_guard<std::mutex> lock(impl->queueMutex);
+    targetUs = impl->pendingSeekUs;
+  }
+  const long long started = steadyNowMs();
+  clearStickyInterrupt(impl);
+  impl->ioInterrupted = false;
+  impl->seekDeadlineMs = started + 8000;
+
+  int ret = av_seek_frame(impl->format, -1, targetUs, AVSEEK_FLAG_BACKWARD);
+  if (ret < 0 && !impl->ioInterrupted && impl->videoStreamIndex >= 0 &&
+      impl->videoStreamIndex < static_cast<int>(impl->format->nb_streams)) {
+    AVStream *stream = impl->format->streams[impl->videoStreamIndex];
+    AVRational microseconds{1, AV_TIME_BASE};
+    ret = av_seek_frame(impl->format, impl->videoStreamIndex,
+      av_rescale_q(targetUs, microseconds, stream->time_base), AVSEEK_FLAG_BACKWARD);
+  }
+  const bool timedOut = impl->ioInterrupted && !impl->seekPending.load() && !impl->readerStop.load();
+  impl->seekDeadlineMs = 0;
+  clearStickyInterrupt(impl);
+
+  if (impl->seekPending.load() || impl->readerStop.load()) {
+    logLinef("[KBORE][PLAYBACK][READER] seek superseded after %lld ms", steadyNowMs() - started);
+    return;  // a newer target is waiting (or we are closing): its result is the one that counts
+  }
+
+  std::lock_guard<std::mutex> lock(impl->queueMutex);
+  for (AVPacket *packet : impl->queue) {
+    av_packet_free(&packet);
+  }
+  impl->queue.clear();
+  impl->queuedBytes = 0;
+  impl->lastQueuedVideoMs = -1;
+  impl->lastTakenVideoMs = -1;
+  impl->firstQueuedVideoMs = -1;
+  if (ret < 0 || timedOut) {
+    impl->seekState = ret < 0 ? ret : AVERROR(ETIMEDOUT);
+    impl->seekError = timedOut ? std::string("seek timed out") : ffmpegError(ret);
+  } else {
+    impl->seekState = 0;
+  }
+  impl->queueCv.notify_all();
+  logLinef("[KBORE][PLAYBACK][READER] seek done in %lld ms%s", steadyNowMs() - started,
+    impl->seekState < 0 ? (" | failed: " + impl->seekError).c_str() : "");
+}
+
+}  // namespace
+#endif
+
 void NativeDemuxer::startReader() {
 #ifdef NSTV_USE_FFMPEG
   if (!impl_ || !impl_->format || impl_->reader.joinable()) {
@@ -1098,10 +1230,7 @@ void NativeDemuxer::startReader() {
   // Stopping the reader interrupts its read, and AVIOContext keeps that AVERROR_EXIT as a sticky
   // error: after a seek every read failed with "Immediate exit requested" until the reader gave
   // up. Clear it before reading again.
-  if (impl_->format->pb && impl_->format->pb->error == AVERROR_EXIT) {
-    impl_->format->pb->error = 0;
-    impl_->format->pb->eof_reached = 0;
-  }
+  clearStickyInterrupt(impl_);
   endIoGuard();
 
   Impl *impl = impl_;
@@ -1119,14 +1248,38 @@ void NativeDemuxer::startReader() {
     long long activeMs = 0;
     size_t activeBytes = 0;
 
+    // At the end of the stream (or after giving up on errors) stay parked instead of exiting,
+    // so a seek requested later can still run. Returns false when the reader must stop.
+    auto parkUntilSeek = [&](int code) {
+      std::unique_lock<std::mutex> lock(impl->queueMutex);
+      impl->readerResult = code;
+      impl->queueCv.notify_all();
+      // Timed wait: stopReader() sets readerStop without taking the lock.
+      while (!impl->readerStop.load() && !impl->seekPending.load()) {
+        impl->queueCv.wait_for(lock, std::chrono::milliseconds(200));
+      }
+      if (impl->readerStop.load()) return false;
+      impl->readerResult = 0;
+      consecutiveErrors = 0;
+      return true;
+    };
+
     while (!impl->readerStop.load()) {
+      if (impl->seekPending.exchange(false)) {
+        runPendingSeek(impl);
+        consecutiveErrors = 0;
+        lastPacketMs = 0;
+        continue;
+      }
+
       {
         std::unique_lock<std::mutex> lock(impl->queueMutex);
         impl->queueCv.wait_for(lock, std::chrono::milliseconds(100), [impl]() {
-          return impl->readerStop.load() ||
+          return impl->readerStop.load() || impl->seekPending.load() ||
             (impl->queuedBytes < kMaxQueuedBytes && impl->queue.size() < kMaxQueuedPackets);
         });
         if (impl->readerStop.load()) break;
+        if (impl->seekPending.load()) continue;
         if (impl->queuedBytes >= kMaxQueuedBytes || impl->queue.size() >= kMaxQueuedPackets) continue;
       }
 
@@ -1136,7 +1289,12 @@ void NativeDemuxer::startReader() {
         break;
       }
 
+      const unsigned generation = impl->seekGeneration.load();
       const int ret = av_read_frame(impl->format, packet);
+      if (ret >= 0 && (impl->seekPending.load() || impl->seekGeneration.load() != generation)) {
+        av_packet_free(&packet);  // read from the position before a newer seek: drop it
+        continue;
+      }
       if (ret >= 0) {
         consecutiveErrors = 0;
         statsBytes += static_cast<size_t>(std::max(0, packet->size));
@@ -1190,10 +1348,14 @@ void NativeDemuxer::startReader() {
 
       av_packet_free(&packet);
       if (impl->readerStop.load()) break;
+      if (impl->seekPending.load()) {
+        clearStickyInterrupt(impl);  // the read was cut short for the seek, not a real error
+        continue;
+      }
 
       if (ret == AVERROR_EOF) {
-        result = ret;
-        break;
+        if (!parkUntilSeek(ret)) break;
+        continue;
       }
 
       if (ret == AVERROR(EAGAIN)) {
@@ -1203,8 +1365,7 @@ void NativeDemuxer::startReader() {
 
       // An interrupt nobody asked for (a stale one left on the IO context): clear and retry.
       if (ret == AVERROR_EXIT && impl->format->pb && impl->format->pb->error == AVERROR_EXIT) {
-        impl->format->pb->error = 0;
-        impl->format->pb->eof_reached = 0;
+        clearStickyInterrupt(impl);
         if (++consecutiveErrors < kMaxConsecutiveErrors) {
           std::this_thread::sleep_for(std::chrono::milliseconds(20));
           continue;
@@ -1217,8 +1378,8 @@ void NativeDemuxer::startReader() {
         logLinef("[KBORE][PLAYBACK][READER] read error #%d: %s", consecutiveErrors, ffmpegError(ret).c_str());
       }
       if (consecutiveErrors >= kMaxConsecutiveErrors) {
-        result = ret;
-        break;
+        if (!parkUntilSeek(ret)) break;
+        continue;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
@@ -1250,6 +1411,9 @@ void NativeDemuxer::stopReader() {
   impl_->queue.clear();
   impl_->queuedBytes = 0;
   impl_->readerResult = 0;
+  // A seek the stopped reader never ran is dropped (the caller repositions on its own).
+  impl_->seekPending = false;
+  impl_->seekState = 0;
 #endif
 }
 
@@ -1376,6 +1540,9 @@ int NativeDemuxer::readPacket(AVPacket *packet) {
   }
 
   std::unique_lock<std::mutex> lock(impl_->queueMutex);
+  if (impl_->seekState == 1) {
+    return 0;  // repositioning: whatever is read now belongs to the new position, not yet ready
+  }
   const int waitMs = impl_->packetWaitMs.load();
   if (impl_->queue.empty() && impl_->readerResult == 0 && waitMs > 0) {
     impl_->queueCv.wait_for(lock, std::chrono::milliseconds(waitMs), [this]() {

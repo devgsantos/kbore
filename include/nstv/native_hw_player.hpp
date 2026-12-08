@@ -104,6 +104,8 @@ private:
   bool seeking_ = false;
   int64_t requestedSeekPositionMs_ = 0;
   long long seekStartedWallMs_ = 0;
+  // When the demuxer finished repositioning (0 while the reader thread is still seeking).
+  long long seekDataReadyWallMs_ = 0;
   int seekDecodeFailures_ = 0;
 
   int fallbackFrameIntervalMs_ = 33;  // ~30 FPS fallback, adjusted for smoother display sync on 60Hz screen
@@ -150,6 +152,8 @@ private:
   void logStreamQuality(long long now, long long delayMs, int audioQueuedMs);
   bool recoverIfPlaybackPanic(long long now, const char *reason);
   bool finishSeekAfterFrame(long long now);
+  // The last decode failed only because the reader had nothing buffered yet (not a real error).
+  bool decoderStarved() const { return error_.find("waiting for stream data") != std::string::npos; }
   void cancelSeekRecovery(long long now, const char *reason);
   int streamPanicDelayMs() const;
   int decodeStallBudgetMs() const;

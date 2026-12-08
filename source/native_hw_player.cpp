@@ -63,6 +63,7 @@ void NativeHwPlayerBackend::resetClock() {
   seeking_ = false;
   requestedSeekPositionMs_ = 0;
   seekStartedWallMs_ = 0;
+  seekDataReadyWallMs_ = 0;
   seekDecodeFailures_ = 0;
 }
 
@@ -1199,7 +1200,7 @@ bool NativeHwPlayerBackend::update() {
 
   // Never block the render thread on the network; during a VOD seek allow a short wait so the
   // repositioned stream has time to deliver its first packets.
-  demuxer_->setPacketWaitMs(seeking_ ? 1000 : 0);
+  demuxer_->setPacketWaitMs(0);
 
   if (updateAdaptiveStreaming(nowMs())) {
     return hasFrame();  // swapped to another quality; decode from it on the next update
@@ -1226,7 +1227,23 @@ bool NativeHwPlayerBackend::update() {
     // During VOD seek, never run the normal live recovery/drop pipeline.
     // It can fight the demuxer while HLS/HTTP is repositioning and make the
     // UI appear frozen. Decode one guarded frame and resume from there.
-    if (seekStartedWallMs_ > 0 && now - seekStartedWallMs_ > 5000) {
+    // The reader thread repositions the stream; until it is done there is nothing to decode.
+    const int seekStatus = demuxer_->seekStatus();
+    if (seekStatus > 0) {
+      if (now - seekStartedWallMs_ > 15000) {
+        cancelSeekRecovery(now, "seek timeout");
+      }
+      return hasFrame();
+    }
+    if (seekStatus < 0) {
+      error_ = demuxer_->error();
+      cancelSeekRecovery(now, error_.c_str());
+      return hasFrame();
+    }
+    if (seekDataReadyWallMs_ == 0) {
+      seekDataReadyWallMs_ = now;
+    }
+    if (now - seekDataReadyWallMs_ > 8000) {
       cancelSeekRecovery(now, "timeout");
       return hasFrame();
     }
@@ -1389,7 +1406,7 @@ bool NativeHwPlayerBackend::update() {
     } else {
       error_ = decoder_.error();
 
-      if (seeking_) {
+      if (seeking_ && !decoderStarved()) {
         ++seekDecodeFailures_;
 
         if (seekDecodeFailures_ >= 5) {
@@ -1407,7 +1424,7 @@ bool NativeHwPlayerBackend::update() {
   if (!decoder_.decodeNextVideoFrame(*demuxer_, true, &yuvFrame_, seeking_ ? 600 : 80)) {
     error_ = decoder_.error();
 
-    if (seeking_) {
+    if (seeking_ && !decoderStarved()) {
       ++seekDecodeFailures_;
 
       if (seekDecodeFailures_ >= 5) {
@@ -1483,7 +1500,7 @@ int64_t NativeHwPlayerBackend::positionMs() const {
 }
 
 bool NativeHwPlayerBackend::seekToMs(int64_t positionMs) {
-  if (!canSeek() || seeking_) {
+  if (!canSeek()) {
     return false;
   }
 
@@ -1498,6 +1515,7 @@ bool NativeHwPlayerBackend::seekToMs(int64_t positionMs) {
   }
 
   const long long startWallMs = nowMs();
+  const bool retarget = seeking_;
 
   // A VOD seek must be a controlled transition. Stop/clear audio first and
   // keep it paused until the first post-seek video frame is rendered; otherwise
@@ -1508,27 +1526,14 @@ bool NativeHwPlayerBackend::seekToMs(int64_t positionMs) {
   seeking_ = true;
   requestedSeekPositionMs_ = positionMs;
   seekStartedWallMs_ = startWallMs;
+  seekDataReadyWallMs_ = 0;
   seekDecodeFailures_ = 0;
 
   cancelVariantSwitch();
 
-  if (!demuxer_->seekToMs(positionMs)) {
-    error_ = demuxer_->error();
-    seeking_ = false;
-
-    if (!paused_) {
-      decoder_.startAudio();
-    }
-
-    logLinef(
-      "[KBORE][PLAYBACK][VOD] seek failed position=%lld duration=%lld error=%s",
-      positionMs,
-      duration,
-      error_.c_str()
-    );
-
-    return false;
-  }
+  // The network part runs on the demuxer's reader thread, so the UI never waits on it. Seeking
+  // again while one is running replaces its target and cancels it: only the latest one runs.
+  demuxer_->requestSeek(positionMs);
 
   // The renderer imports the decoder's frame buffers directly into the GPU. Flushing the hardware
   // decoder can free or reuse those buffers, so make the GPU let go of them first; skipping this
@@ -1555,7 +1560,8 @@ bool NativeHwPlayerBackend::seekToMs(int64_t positionMs) {
   lastDropLogWallMs_ = 0;
 
   logLinef(
-    "[KBORE][PLAYBACK][VOD] seek requested position=%lld duration=%lld elapsed=%lld",
+    "[KBORE][PLAYBACK][VOD] seek %s position=%lld duration=%lld elapsed=%lld",
+    retarget ? "retargeted" : "requested",
     positionMs,
     duration,
     nowMs() - startWallMs
