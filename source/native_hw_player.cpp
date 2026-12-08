@@ -151,7 +151,7 @@ void NativeHwPlayerBackend::syncClockFromLatestFrame() {
   }
 
   if (info.ptsMs >= 0) {
-    const int64_t startTimeMs = demuxer_.startTimeMs();
+    const int64_t startTimeMs = demuxer_->startTimeMs();
 
     if (startTimeMs > 0) {
       currentPositionMs_ = std::max<int64_t>(0, info.ptsMs - startTimeMs);
@@ -684,8 +684,8 @@ bool NativeHwPlayerBackend::openInput(const std::string &url) {
     "Build with NSTV_ENABLE_NATIVE_HW_PLAYER to run the native hardware player."
   );
 #else
-  if (!demuxer_.open(url)) {
-    return failOpen(demuxer_.error());
+  if (!demuxer_->open(url)) {
+    return failOpen(demuxer_->error());
   }
   return true;
 #endif
@@ -705,10 +705,13 @@ bool NativeHwPlayerBackend::finishOpen() {
 #ifndef NSTV_ENABLE_NATIVE_HW_PLAYER
   return failOpen("Native hardware player is not enabled.");
 #else
-  if (!demuxer_.video().exists && demuxer_.audio().exists) {
+  // The first frame may wait for the background reader (first segment still downloading);
+  // update() switches back to non-blocking reads.
+  demuxer_->setPacketWaitMs(10000);
+  if (!demuxer_->video().exists && demuxer_->audio().exists) {
     audioOnlyMode_ = true;
 
-    if (!decoder_.openAudio(demuxer_)) {
+    if (!decoder_.openAudio(*demuxer_)) {
       return failOpen(decoder_.error());
     }
 
@@ -725,7 +728,7 @@ bool NativeHwPlayerBackend::finishOpen() {
     return true;
   }
 
-  if (!hwProbe_.probeVideo(demuxer_)) {
+  if (!hwProbe_.probeVideo(*demuxer_)) {
     return failOpen(hwProbe_.error());
   }
 
@@ -744,7 +747,7 @@ bool NativeHwPlayerBackend::finishOpen() {
   }
 
   if (!decoder_.openVideoHardware(
-        demuxer_,
+        *demuxer_,
         hwProbe_.deviceContext(),
         hwProbe_.selectedHwPixelFormat()
       )) {
@@ -756,7 +759,7 @@ bool NativeHwPlayerBackend::finishOpen() {
     );
   }
 
-  if (!decoder_.openAudio(demuxer_)) {
+  if (!decoder_.openAudio(*demuxer_)) {
     return failOpen(decoder_.error());
   }
 
@@ -802,7 +805,7 @@ bool NativeHwPlayerBackend::finishOpen() {
 
   if (nativeVideoAllowed_ && nativeRendererReady_ && nativeRenderer_) {
 #ifdef NSTV_USE_FFMPEG
-    if (decoder_.decodeNextHardwareFrame(demuxer_, 1200)) {
+    if (decoder_.decodeNextHardwareFrame(*demuxer_, 1200)) {
       const AVFrame *frame = decoder_.latestHardwareFrame();
 
       if (nativeRenderer_->canRender(frame) && nativeRenderer_->renderFrame(frame)) {
@@ -836,7 +839,7 @@ bool NativeHwPlayerBackend::finishOpen() {
   if (!nativeFramePresented_) {
     const long long firstDecodeStartMs = nowMs();
 
-    if (!decoder_.decodeNextVideoFrame(demuxer_, true, &yuvFrame_, 1200)) {
+    if (!decoder_.decodeNextVideoFrame(*demuxer_, true, &yuvFrame_, 1200)) {
       return failOpen(
         "Native HW decoder opened, but first frame decode failed: " +
         decoder_.error() +
@@ -865,12 +868,210 @@ bool NativeHwPlayerBackend::finishOpen() {
   error_.clear();
   open_ = true;
 
+  // Give the stream a few seconds to fill its buffer before judging the connection.
+  lastSwitchMs_ = nowMs();
+  nextAdaptiveCheckMs_ = 0;
+  upCandidateSinceMs_ = 0;
+  lastEmptyEvents_ = demuxer_->emptyEvents();
+
   return true;
 #endif
 }
 
+// ---------------------------------------------------------------------------------------------
+// Dynamic streaming. HLS live channels list several qualities; when "Dynamic streaming" is on,
+// the quality follows the connection: down when the buffer runs low, up when the measured speed
+// has room for the next quality for a while. The new quality is opened on a worker thread while
+// the current one keeps playing and swapped in at a keyframe after what was already shown, so
+// the visible pause is only the decoder restart.
+// ---------------------------------------------------------------------------------------------
+void NativeHwPlayerBackend::cancelVariantSwitch() {
+  if (switchThread_.joinable()) {
+    if (switchDemuxer_) switchDemuxer_->requestAbort();
+    switchThread_.join();
+  }
+  if (switchDemuxer_) {
+    switchDemuxer_->close();
+    switchDemuxer_.reset();
+  }
+  switchState_ = 0;
+  switchTarget_ = -1;
+}
+
+void NativeHwPlayerBackend::startVariantSwitch(int target, long long now, const char *reason) {
+  const std::vector<HlsVariant> variants = demuxer_->hlsVariants();
+  const int current = demuxer_->currentHlsVariant();
+  if (target < 0 || target >= static_cast<int>(variants.size()) || target == current) {
+    return;
+  }
+
+  logLinef(
+    "[KBORE][PLAYBACK][ABR] %s: %dp %lld bps -> %dp %lld bps | buffered %lld ms | estimate %d kbps",
+    reason,
+    variants[static_cast<size_t>(current)].height,
+    static_cast<long long>(variants[static_cast<size_t>(current)].bandwidth),
+    variants[static_cast<size_t>(target)].height,
+    static_cast<long long>(variants[static_cast<size_t>(target)].bandwidth),
+    static_cast<long long>(demuxer_->bufferedMs()),
+    NativeDemuxer::downloadEstimateKbps()
+  );
+
+  switchDemuxer_ = std::make_unique<NativeDemuxer>();
+  switchTarget_ = target;
+  switchStartedMs_ = now;
+  switchState_ = 1;
+  NativeDemuxer *pending = switchDemuxer_.get();
+  switchThread_ = std::thread([this, pending, variants, target]() {
+    const bool ok = pending->openHlsVariant(variants, target);
+    switchState_ = ok ? 2 : 3;
+  });
+}
+
+bool NativeHwPlayerBackend::openDecodersFor(NativeDemuxer &demuxer) {
+  if (demuxer.video().exists &&
+      !decoder_.openVideoHardware(demuxer, hwProbe_.deviceContext(), hwProbe_.selectedHwPixelFormat())) {
+    return false;
+  }
+  return decoder_.openAudio(demuxer);
+}
+
+void NativeHwPlayerBackend::swapToSwitchDemuxer() {
+  const long long started = nowMs();
+
+  decoder_.stopAudio();
+  decoder_.clearAudioQueue();
+  // Same order as a seek: the GPU must let go of the decoder's frames before the decoder goes.
+  if (nativeRenderer_) {
+    nativeRenderer_->releaseImportedFrames();
+  }
+  decoder_.releaseLatestHardwareFrame();
+  decoder_.close();
+
+  std::unique_ptr<NativeDemuxer> previous = std::move(demuxer_);
+  demuxer_ = std::move(switchDemuxer_);
+
+  if (openDecodersFor(*demuxer_)) {
+    previous->close();
+  } else {
+    logLinef("[KBORE][PLAYBACK][ABR] decoder failed on new quality (%s); keeping the previous one", decoder_.error().c_str());
+    decoder_.close();
+    demuxer_->close();
+    demuxer_ = std::move(previous);
+    if (!openDecodersFor(*demuxer_)) {
+      error_ = "Dynamic streaming: decoder could not be reopened: " + decoder_.error();
+    }
+  }
+
+  switchState_ = 0;
+  switchTarget_ = -1;
+  lastSwitchMs_ = nowMs();
+  upCandidateSinceMs_ = 0;
+  nextAdaptiveCheckMs_ = 0;
+  lastEmptyEvents_ = demuxer_->emptyEvents();
+
+  resetClock();
+  decoder_.startAudio();
+
+  const int current = demuxer_->currentHlsVariant();
+  logLinef(
+    "[KBORE][PLAYBACK][ABR] now playing %dp (swap took %lld ms)",
+    current >= 0 ? demuxer_->hlsVariants()[static_cast<size_t>(current)].height : 0,
+    nowMs() - started
+  );
+}
+
+bool NativeHwPlayerBackend::updateAdaptiveStreaming(long long now) {
+  if (!adaptiveStreaming_ || audioOnlyMode_ || seeking_ || !demuxer_ || demuxer_->durationMs() > 0) {
+    return false;  // live HLS only; VOD keeps its quality
+  }
+
+  const std::vector<HlsVariant> &variants = demuxer_->hlsVariants();
+  const int current = demuxer_->currentHlsVariant();
+  if (variants.size() < 2 || current < 0) {
+    return false;
+  }
+
+  const int state = switchState_.load();
+  if (state == 1) {
+    if (now - switchStartedMs_ > 40000) {
+      logLine("[KBORE][PLAYBACK][ABR] new quality took too long to open; staying");
+      cancelVariantSwitch();
+      lastSwitchMs_ = now;
+    }
+    return false;
+  }
+
+  if (state == 3) {
+    if (switchThread_.joinable()) switchThread_.join();
+    logLinef("[KBORE][PLAYBACK][ABR] new quality failed to open: %s", switchDemuxer_ ? switchDemuxer_->error().c_str() : "");
+    cancelVariantSwitch();
+    lastSwitchMs_ = now;
+    return false;
+  }
+
+  if (state == 2) {
+    if (switchThread_.joinable()) switchThread_.join();
+    // Continue right after what was shown; if the current buffer is already empty, take
+    // whatever keyframe the new stream has rather than waiting.
+    const bool starving = demuxer_->bufferedMs() < 300;
+    if (switchDemuxer_ && switchDemuxer_->prepareSwitchAfter(demuxer_->lastTakenVideoPtsMs(), starving)) {
+      swapToSwitchDemuxer();
+      return true;
+    }
+    if (now - switchStartedMs_ > 40000) {
+      logLine("[KBORE][PLAYBACK][ABR] new quality never lined up with playback; staying");
+      cancelVariantSwitch();
+      lastSwitchMs_ = now;
+    }
+    return false;
+  }
+
+  if (now < nextAdaptiveCheckMs_) {
+    return false;
+  }
+  nextAdaptiveCheckMs_ = now + 1000;
+
+  const int64_t buffered = demuxer_->bufferedMs();
+  const int estimate = NativeDemuxer::downloadEstimateKbps();
+  const int empties = demuxer_->emptyEvents();
+  const bool ranDry = empties != lastEmptyEvents_;
+  lastEmptyEvents_ = empties;
+
+  // Down: little left in the buffer and the connection cannot carry this quality.
+  if (current > 0 && now - lastSwitchMs_ >= 8000 && buffered < 4000) {
+    const bool tooSlow = estimate > 0 &&
+      static_cast<int64_t>(estimate) * 1000 < variants[static_cast<size_t>(current)].bandwidth;
+    if (ranDry || tooSlow) {
+      int target = NativeDemuxer::pickHlsVariant(variants, estimate);
+      if (target >= current) target = current - 1;
+      upCandidateSinceMs_ = 0;
+      startVariantSwitch(target, now, "down");
+      return false;
+    }
+  }
+
+  // Up: a full buffer and room for the next quality (40% margin) for 15 s.
+  const int next = current + 1;
+  const bool roomForNext = next < static_cast<int>(variants.size()) &&
+    variants[static_cast<size_t>(next)].height <= 1080 && estimate > 0 && buffered >= 10000 &&
+    static_cast<int64_t>(estimate) * 1000 >= variants[static_cast<size_t>(next)].bandwidth * 14 / 10;
+  if (!roomForNext) {
+    upCandidateSinceMs_ = 0;
+    return false;
+  }
+  if (upCandidateSinceMs_ == 0) {
+    upCandidateSinceMs_ = now;
+  }
+  if (now - upCandidateSinceMs_ >= 15000 && now - lastSwitchMs_ >= 30000) {
+    upCandidateSinceMs_ = 0;
+    startVariantSwitch(next, now, "up");
+  }
+  return false;
+}
+
 void NativeHwPlayerBackend::close() {
 #ifdef NSTV_ENABLE_NATIVE_HW_PLAYER
+  cancelVariantSwitch();
   decoder_.stopAudio();
 
   if (nativeRenderer_) {
@@ -879,7 +1080,7 @@ void NativeHwPlayerBackend::close() {
   }
 
   decoder_.close();
-  demuxer_.close();
+  demuxer_->close();
   hwProbe_.closeDevice();
 #endif
 
@@ -996,11 +1197,19 @@ bool NativeHwPlayerBackend::update() {
     return hasFrame();
   }
 
+  // Never block the render thread on the network; during a VOD seek allow a short wait so the
+  // repositioned stream has time to deliver its first packets.
+  demuxer_->setPacketWaitMs(seeking_ ? 1000 : 0);
+
+  if (updateAdaptiveStreaming(nowMs())) {
+    return hasFrame();  // swapped to another quality; decode from it on the next update
+  }
+
   if (audioOnlyMode_) {
     // Keep audio-only streams fed without touching video timing or frame pacing.
     if (decoder_.audioQueuedMs() < 420) {
 #ifdef NSTV_USE_FFMPEG
-      if (!decoder_.decodeAudioOnly(demuxer_, 128)) {
+      if (!decoder_.decodeAudioOnly(*demuxer_, 128)) {
         error_ = decoder_.error();
         return false;
       }
@@ -1058,7 +1267,7 @@ bool NativeHwPlayerBackend::update() {
   while (dropped < maxDrops && shouldDropFrames(nowMs())) {
     const long long singleDropStartMs = nowMs();
 
-    if (!decoder_.dropNextVideoFrame(demuxer_)) {
+    if (!decoder_.dropNextVideoFrame(*demuxer_)) {
       error_ = decoder_.error();
       break;
     }
@@ -1115,7 +1324,7 @@ bool NativeHwPlayerBackend::update() {
   ) {
     const long long skipStartMs = nowMs();
 
-    if (decoder_.dropNextVideoFrame(demuxer_)) {
+    if (decoder_.dropNextVideoFrame(*demuxer_)) {
       const long long skipEndMs = nowMs();
       syncClockFromLatestFrame();
 
@@ -1144,7 +1353,7 @@ bool NativeHwPlayerBackend::update() {
 #ifdef NSTV_USE_FFMPEG
     const long long decodeStartMs = nowMs();
 
-    if (decoder_.decodeNextHardwareFrame(demuxer_, seeking_ ? 600 : 80)) {
+    if (decoder_.decodeNextHardwareFrame(*demuxer_, seeking_ ? 600 : 80)) {
       const long long decodeEndMs = nowMs();
       const AVFrame *frame = decoder_.latestHardwareFrame();
 
@@ -1195,7 +1404,7 @@ bool NativeHwPlayerBackend::update() {
 
   const long long decodeStartMs = nowMs();
 
-  if (!decoder_.decodeNextVideoFrame(demuxer_, true, &yuvFrame_, seeking_ ? 600 : 80)) {
+  if (!decoder_.decodeNextVideoFrame(*demuxer_, true, &yuvFrame_, seeking_ ? 600 : 80)) {
     error_ = decoder_.error();
 
     if (seeking_) {
@@ -1256,11 +1465,11 @@ void NativeHwPlayerBackend::togglePause() {
 }
 
 bool NativeHwPlayerBackend::canSeek() const {
-  return open_ && !audioOnlyMode_ && demuxer_.canSeek() && durationMs() > 0;
+  return open_ && !audioOnlyMode_ && demuxer_->canSeek() && durationMs() > 0;
 }
 
 int64_t NativeHwPlayerBackend::durationMs() const {
-  return demuxer_.durationMs();
+  return demuxer_->durationMs();
 }
 
 int64_t NativeHwPlayerBackend::positionMs() const {
@@ -1301,8 +1510,10 @@ bool NativeHwPlayerBackend::seekToMs(int64_t positionMs) {
   seekStartedWallMs_ = startWallMs;
   seekDecodeFailures_ = 0;
 
-  if (!demuxer_.seekToMs(positionMs)) {
-    error_ = demuxer_.error();
+  cancelVariantSwitch();
+
+  if (!demuxer_->seekToMs(positionMs)) {
+    error_ = demuxer_->error();
     seeking_ = false;
 
     if (!paused_) {

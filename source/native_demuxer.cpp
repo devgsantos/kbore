@@ -2,8 +2,14 @@
 #include "nstv/log.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 #include <chrono>
 #include <cctype>
+#include <cstdlib>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -12,6 +18,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/opt.h>
 #include <libavutil/version.h>
 }
 #endif
@@ -23,7 +30,36 @@ struct NativeDemuxer::Impl {
   AVFormatContext *format = nullptr;
   long long ioDeadlineMs = 0;
   bool ioInterrupted = false;
+  // Set from another thread (App cancelling a connection) to abort a blocking open at once.
+  std::atomic<bool> abortRequested{false};
+
+  // Background packet reader (see NativeDemuxer::startReader).
+  std::thread reader;
+  std::atomic<bool> readerStop{false};
+  std::mutex queueMutex;
+  std::condition_variable queueCv;
+  std::deque<AVPacket *> queue;  // guarded by queueMutex
+  size_t queuedBytes = 0;        // guarded by queueMutex
+  int readerResult = 0;          // guarded by queueMutex: <0 once the reader has ended (EOF/error)
+  std::atomic<int> packetWaitMs{0};
+  int videoStreamIndex = -1;
+  int64_t lastQueuedVideoMs = -1;  // guarded by queueMutex: pts of the newest queued video packet
+  int64_t lastTakenVideoMs = -1;   // guarded by queueMutex: pts of the last video packet handed out
+  long long lastEmptyLogMs = 0;    // guarded by queueMutex
+  int64_t firstQueuedVideoMs = -1; // guarded by queueMutex: before anything was handed out
+  std::atomic<int> emptyEvents{0};
 };
+
+int64_t packetPtsMs(AVFormatContext *format, const AVPacket *packet) {
+  if (!format || !packet || packet->stream_index < 0 ||
+      packet->stream_index >= static_cast<int>(format->nb_streams)) {
+    return -1;
+  }
+  const int64_t ts = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
+  if (ts == AV_NOPTS_VALUE) return -1;
+  AVRational milliseconds{1, 1000};
+  return av_rescale_q(ts, format->streams[packet->stream_index]->time_base, milliseconds);
+}
 #endif
 
 namespace {
@@ -41,7 +77,17 @@ long long steadyNowMs() {
 int demuxInterruptCallback(void *opaque) {
   auto *impl = static_cast<NativeDemuxer::Impl *>(opaque);
 
-  if (!impl || impl->ioDeadlineMs <= 0) {
+  if (!impl) {
+    return 0;
+  }
+
+  if (impl->abortRequested.load(std::memory_order_relaxed) ||
+      impl->readerStop.load(std::memory_order_relaxed)) {
+    impl->ioInterrupted = true;
+    return 1;
+  }
+
+  if (impl->ioDeadlineMs <= 0) {
     return 0;
   }
 
@@ -265,9 +311,11 @@ void setLiveInputOptions(
     NativeDecoder), which also aborts reconnects, so a longer value only affects opening. Opening
     runs on a background thread (App::streamProbeLoop) with the UI responsive, and the Switch's
     network stack plus some providers take several seconds to accept a connection: 3 s rejected
-    connections that would have succeeded.
+    connections that would have succeeded, and 10 s still cut off a provider measured taking
+    7-9 s to accept TCP (plus a redirect to a second server). The whole open is bounded by
+    kOpenBudgetMs through the interrupt callback, and B cancels it immediately.
   */
-  av_dict_set(options, "timeout", "10000000", 0);
+  av_dict_set(options, "timeout", "15000000", 0);
   av_dict_set(options, "rw_timeout", "2000000", 0);
   av_dict_set(options, "fflags", "nobuffer", 0);
   av_dict_set(options, "flags", "low_delay", 0);
@@ -277,13 +325,23 @@ void setLiveInputOptions(
 }
 
 int openLiveInput(
-  AVFormatContext **format,
+  NativeDemuxer::Impl *impl,
   const std::string &url,
   const char *userAgent,
   bool browserHeaders = false
 ) {
+  AVFormatContext **format = &impl->format;
   AVDictionary *options = nullptr;
   setLiveInputOptions(&options, url, userAgent, browserHeaders);
+
+  // Allocate the context first so the interrupt callback is active while connecting: without it
+  // avformat_open_input could not be cancelled nor bounded (DNS + connect + redirects + headers).
+  *format = avformat_alloc_context();
+  if (!*format) {
+    av_dict_free(&options);
+    return AVERROR(ENOMEM);
+  }
+  installInterruptCallback(impl);
 
   int ret = avformat_open_input(
     format,
@@ -302,9 +360,9 @@ int openLiveInputWithHttpCompatibilityRetries(
   const char *normalUserAgent,
   const char *browserUserAgent
 ) {
-  int ret = openLiveInput(&impl->format, url, normalUserAgent, false);
+  int ret = openLiveInput(impl, url, normalUserAgent, false);
 
-  if (ret < 0 && shouldRetryWithBrowserHeaders(ret)) {
+  if (ret < 0 && shouldRetryWithBrowserHeaders(ret) && !impl->ioInterrupted) {
     logLinef(
       "[KBORE][NETWORK][HTTP] retrying stream with browser-compatible headers url=%s reason=%s",
       url.c_str(),
@@ -316,7 +374,7 @@ int openLiveInputWithHttpCompatibilityRetries(
       impl->format = nullptr;
     }
 
-    const int browserRet = openLiveInput(&impl->format, url, browserUserAgent, true);
+    const int browserRet = openLiveInput(impl, url, browserUserAgent, true);
     if (browserRet >= 0) {
       logLine("[KBORE][NETWORK][HTTP] browser-compatible headers opened stream successfully");
       return browserRet;
@@ -331,6 +389,135 @@ int openLiveInputWithHttpCompatibilityRetries(
 
   return ret;
 }
+
+/*
+  HLS master playlists list several renditions. Opened as-is, FFmpeg's HLS demuxer downloads every
+  variant playlist and probes segments of every variant (~16 HTTPS requests for a 4-variant
+  stream), each a new TCP + TLS handshake on the Switch: a channel that opens instantly in a
+  browser (which fetches one variant) ran past the 25 s connect budget. Read the master here, pick
+  one variant like a browser player does, and open that media playlist directly. Masters with
+  separate audio renditions (EXT-X-MEDIA ... URI=) keep the full path, since a single media
+  playlist would lose their audio.
+*/
+std::string resolveRelativeUrl(const std::string &base, const std::string &ref) {
+  if (ref.find("://") != std::string::npos) return ref;
+  const size_t schemeEnd = base.find("://");
+  if (schemeEnd == std::string::npos) return std::string();
+  if (ref.rfind("//", 0) == 0) return base.substr(0, schemeEnd + 1) + ref;
+  const size_t pathStart = base.find('/', schemeEnd + 3);
+  const std::string origin = pathStart == std::string::npos ? base : base.substr(0, pathStart);
+  if (!ref.empty() && ref[0] == '/') return origin + ref;
+  std::string dir = base.substr(0, base.find_first_of("?#"));
+  const size_t slash = dir.rfind('/');
+  if (slash == std::string::npos || slash < schemeEnd + 3) return origin + "/" + ref;
+  return dir.substr(0, slash + 1) + ref;
+}
+
+std::string hlsAttribute(const std::string &line, const char *name) {
+  const std::string key = std::string(name) + "=";
+  size_t pos = 0;
+  while ((pos = line.find(key, pos)) != std::string::npos) {
+    if (pos == 0 || line[pos - 1] == ':' || line[pos - 1] == ',') {
+      pos += key.size();
+      if (pos < line.size() && line[pos] == '"') {
+        const size_t end = line.find('"', pos + 1);
+        return line.substr(pos + 1, end == std::string::npos ? std::string::npos : end - pos - 1);
+      }
+      return line.substr(pos, line.find(',', pos) - pos);
+    }
+    pos += key.size();
+  }
+  return std::string();
+}
+
+std::vector<HlsVariant> readHlsVariants(NativeDemuxer::Impl *impl, const std::string &url, const char *userAgent) {
+  const std::string path = toLowerAscii(url.substr(0, url.find_first_of("?#")));
+  if (path.size() < 5 || path.compare(path.size() - 5, 5, ".m3u8") != 0) {
+    return {};
+  }
+
+  AVDictionary *options = nullptr;
+  av_dict_set(&options, "user_agent", userAgent, 0);
+  av_dict_set(&options, "timeout", "15000000", 0);
+  AVIOInterruptCB interrupt{demuxInterruptCallback, impl};
+  AVIOContext *io = nullptr;
+  const long long started = steadyNowMs();
+  int ret = avio_open2(&io, url.c_str(), AVIO_FLAG_READ, &interrupt, &options);
+  av_dict_free(&options);
+  if (ret < 0 || !io) {
+    return {};
+  }
+
+  std::string text;
+  char buffer[4096];
+  while (text.size() < 512 * 1024) {
+    const int n = avio_read(io, reinterpret_cast<unsigned char *>(buffer), sizeof(buffer));
+    if (n <= 0) break;
+    text.append(buffer, static_cast<size_t>(n));
+  }
+
+  std::string base = url;
+  uint8_t *location = nullptr;
+  if (av_opt_get(io, "location", AV_OPT_SEARCH_CHILDREN, &location) >= 0 && location) {
+    if (location[0] != '\0') base = reinterpret_cast<const char *>(location);
+    av_free(location);
+  }
+  avio_closep(&io);
+
+  if (text.find("#EXT-X-STREAM-INF") == std::string::npos) {
+    return {};
+  }
+
+  std::vector<HlsVariant> variants;
+  std::istringstream lines(text);
+  std::string line;
+  bool pending = false;
+  HlsVariant current;
+  while (std::getline(lines, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.rfind("#EXT-X-MEDIA:", 0) == 0 && hlsAttribute(line, "TYPE") == "AUDIO" &&
+        !hlsAttribute(line, "URI").empty()) {
+      return {};  // separate audio renditions: let the HLS demuxer handle them
+    }
+    if (line.rfind("#EXT-X-STREAM-INF:", 0) == 0) {
+      current = HlsVariant{};
+      current.bandwidth = std::atoll(hlsAttribute(line, "BANDWIDTH").c_str());
+      const std::string resolution = hlsAttribute(line, "RESOLUTION");
+      const size_t x = resolution.find('x');
+      if (x != std::string::npos) current.height = std::atoi(resolution.c_str() + x + 1);
+      pending = true;
+      continue;
+    }
+    if (pending && !line.empty() && line[0] != '#') {
+      current.url = resolveRelativeUrl(base, line);
+      if (!current.url.empty()) variants.push_back(current);
+      pending = false;
+    }
+  }
+
+  std::stable_sort(variants.begin(), variants.end(), [](const HlsVariant &a, const HlsVariant &b) {
+    return a.bandwidth < b.bandwidth;
+  });
+  logLinef(
+    "[KBORE][NETWORK][HLS] master with %d variant(s) read in %lld ms",
+    static_cast<int>(variants.size()),
+    steadyNowMs() - started
+  );
+  return variants;
+}
+
+// Process-wide estimate of the real download speed (kbps), fed by every reader, so the next
+// channel opens at a quality the connection can carry.
+std::atomic<int> gDownloadEstimateKbps{0};
+
+void feedDownloadEstimate(int kbps) {
+  if (kbps <= 0) return;
+  const int previous = gDownloadEstimateKbps.load();
+  gDownloadEstimateKbps = previous <= 0 ? kbps : static_cast<int>(previous * 0.6 + kbps * 0.4);
+}
+
+
+
 
 int64_t durationFromFormatMs(AVFormatContext *format) {
   if (!format) {
@@ -508,14 +695,57 @@ bool NativeDemuxer::open(const std::string &url) {
     return false;
   }
 
-  int ret = openLiveInputWithHttpCompatibilityRetries(
-    impl_,
-    url,
-    "NSTV-NativeDemuxer/0.1",
-    "Mozilla/5.0 (Nintendo Switch; Kbore/1.0) AppleWebKit/605.1.15"
-  );
+  // One budget for the whole connection step (redirects, header retry, HTTPS fallbacks).
+  beginIoGuard(kOpenBudgetMs);
 
-  const bool httpsProtocolMissing = ret < 0 && startsWithHttps(url) && isProtocolNotFound(ret);
+  int ret = AVERROR(EINVAL);
+  bool openedVariant = false;
+  std::string variantUrl;
+  if (!skipVariantSelection_) {
+    hlsVariants_ = readHlsVariants(impl_, url, "NSTV-NativeDemuxer/0.1");
+    currentHlsVariant_ = -1;
+    if (!hlsVariants_.empty()) {
+      const int estimate = downloadEstimateKbps();
+      currentHlsVariant_ = pickHlsVariant(hlsVariants_, estimate);
+      const HlsVariant &chosen = hlsVariants_[static_cast<size_t>(currentHlsVariant_)];
+      variantUrl = chosen.url;
+      logLinef(
+        "[KBORE][NETWORK][HLS] opening %dp %lld bps (estimate %d kbps)",
+        chosen.height,
+        static_cast<long long>(chosen.bandwidth),
+        estimate
+      );
+    }
+  }
+  if (!variantUrl.empty() && !impl_->ioInterrupted) {
+    ret = openLiveInputWithHttpCompatibilityRetries(
+      impl_,
+      variantUrl,
+      "NSTV-NativeDemuxer/0.1",
+      "Mozilla/5.0 (Nintendo Switch; Kbore/1.0) AppleWebKit/605.1.15"
+    );
+    openedVariant = ret >= 0;
+    if (openedVariant) {
+      url_ = variantUrl;
+    }
+    if (!openedVariant && !impl_->ioInterrupted) {
+      logLinef("[KBORE][NETWORK][HLS] variant failed (%s); opening the master playlist", ffmpegError(ret).c_str());
+      hlsVariants_.clear();
+      currentHlsVariant_ = -1;
+    }
+  }
+
+  if (!openedVariant && !impl_->ioInterrupted) {
+    ret = openLiveInputWithHttpCompatibilityRetries(
+      impl_,
+      url,
+      "NSTV-NativeDemuxer/0.1",
+      "Mozilla/5.0 (Nintendo Switch; Kbore/1.0) AppleWebKit/605.1.15"
+    );
+  }
+
+  const bool httpsProtocolMissing =
+    ret < 0 && !impl_->ioInterrupted && startsWithHttps(url) && isProtocolNotFound(ret);
 
   if (httpsProtocolMissing) {
     std::vector<std::string> fallbacks;
@@ -530,6 +760,10 @@ bool NativeDemuxer::open(const std::string &url) {
     std::string lastTriedFallback;
 
     for (const std::string &fallback : fallbacks) {
+      if (impl_->ioInterrupted) {
+        break;
+      }
+
       if (fallback.empty() || fallback == url || fallback == lastTriedFallback) {
         continue;
       }
@@ -579,8 +813,17 @@ bool NativeDemuxer::open(const std::string &url) {
     }
   }
 
+  const bool openInterrupted = impl_->ioInterrupted;
+  endIoGuard();
+
   if (ret < 0) {
     error_ = "NativeDemuxer could not open input: " + ffmpegError(ret);
+    if (impl_->abortRequested.load()) {
+      error_ += " | cancelled";
+    } else if (openInterrupted) {
+      // Keep "timed out" in the text: App classifies it as a retryable timeout.
+      error_ += " | connection timed out after " + std::to_string(kOpenBudgetMs / 1000) + " s";
+    }
 
     if (httpsProtocolMissing) {
       error_ +=
@@ -598,8 +841,9 @@ bool NativeDemuxer::open(const std::string &url) {
 
   installInterruptCallback(impl_);
 
-  // Slower on the Switch's FFmpeg than on a PC; runs in the background connect step.
-  beginIoGuard(5000);
+  // Slower on the Switch's FFmpeg than on a PC; runs in the background connect step. HLS reads
+  // the first segment(s) here, each a new request to a possibly slow server.
+  beginIoGuard(8000);
   ret = avformat_find_stream_info(impl_->format, nullptr);
   const bool streamInfoInterrupted = wasIoInterrupted();
   endIoGuard();
@@ -683,6 +927,7 @@ bool NativeDemuxer::open(const std::string &url) {
 
   summary_ = out.str();
   open_ = true;
+  startReader();
 
   return true;
 #endif
@@ -690,6 +935,7 @@ bool NativeDemuxer::open(const std::string &url) {
 
 void NativeDemuxer::close() {
 #ifdef NSTV_USE_FFMPEG
+  stopReader();
   endIoGuard();
 
   if (impl_ && impl_->format) {
@@ -758,6 +1004,14 @@ void NativeDemuxer::endIoGuard() {
 #endif
 }
 
+void NativeDemuxer::requestAbort() {
+#ifdef NSTV_USE_FFMPEG
+  if (impl_) {
+    impl_->abortRequested = true;
+  }
+#endif
+}
+
 bool NativeDemuxer::wasIoInterrupted() const {
 #ifdef NSTV_USE_FFMPEG
   return impl_ && impl_->ioInterrupted;
@@ -788,6 +1042,9 @@ bool NativeDemuxer::seekToMs(int64_t positionMs) {
 
   const int64_t targetUs = av_rescale(positionMs + startTimeMs(), AV_TIME_BASE, 1000);
 
+  // The reader owns the format context while it runs: stop it, seek, drop what it had queued.
+  stopReader();
+
   beginIoGuard(1800);
   int ret = av_seek_frame(impl_->format, -1, targetUs, AVSEEK_FLAG_BACKWARD);
 
@@ -804,6 +1061,8 @@ bool NativeDemuxer::seekToMs(int64_t positionMs) {
   const bool interrupted = wasIoInterrupted();
   endIoGuard();
 
+  startReader();
+
   if (ret < 0 || interrupted) {
     error_ = "NativeDemuxer could not seek: " + (interrupted ? std::string("interrupted by IO guard") : ffmpegError(ret));
     return false;
@@ -812,6 +1071,327 @@ bool NativeDemuxer::seekToMs(int64_t positionMs) {
   return true;
 #endif
 }
+
+/*
+  Network reads run on their own thread, like any streaming player (a browser's hls.js fetches
+  segments in the background too). They used to run inside update() on the render thread, bounded
+  by a 900 ms IO guard to keep the UI smooth; but fetching the next HLS segment means opening a
+  connection and downloading ~1-2 MB, which on a slow or lossy network takes longer than that, so
+  every attempt was aborted and live HLS froze after its first segment. The reader keeps a bounded
+  queue filled; decoding takes packets from it without blocking.
+*/
+void NativeDemuxer::startReader() {
+#ifdef NSTV_USE_FFMPEG
+  if (!impl_ || !impl_->format || impl_->reader.joinable()) {
+    return;
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(impl_->queueMutex);
+    impl_->readerResult = 0;
+    impl_->lastQueuedVideoMs = -1;
+    impl_->lastTakenVideoMs = -1;
+    impl_->firstQueuedVideoMs = -1;
+  }
+  impl_->videoStreamIndex = video_.exists ? video_.index : -1;
+  impl_->readerStop = false;
+  endIoGuard();
+
+  Impl *impl = impl_;
+  impl_->reader = std::thread([impl]() {
+    constexpr size_t kMaxQueuedBytes = 16 * 1024 * 1024;
+    constexpr size_t kMaxQueuedPackets = 4000;
+    constexpr int kMaxConsecutiveErrors = 80;
+    int consecutiveErrors = 0;
+    int result = 0;
+    long long statsStartMs = steadyNowMs();
+    size_t statsBytes = 0;
+    // Download speed is measured only while data keeps arriving (gaps under 600 ms), so the
+    // idle wait for the next live segment does not count as a slow network.
+    long long lastPacketMs = 0;
+    long long activeMs = 0;
+    size_t activeBytes = 0;
+
+    while (!impl->readerStop.load()) {
+      {
+        std::unique_lock<std::mutex> lock(impl->queueMutex);
+        impl->queueCv.wait_for(lock, std::chrono::milliseconds(100), [impl]() {
+          return impl->readerStop.load() ||
+            (impl->queuedBytes < kMaxQueuedBytes && impl->queue.size() < kMaxQueuedPackets);
+        });
+        if (impl->readerStop.load()) break;
+        if (impl->queuedBytes >= kMaxQueuedBytes || impl->queue.size() >= kMaxQueuedPackets) continue;
+      }
+
+      AVPacket *packet = av_packet_alloc();
+      if (!packet) {
+        result = AVERROR(ENOMEM);
+        break;
+      }
+
+      const int ret = av_read_frame(impl->format, packet);
+      if (ret >= 0) {
+        consecutiveErrors = 0;
+        statsBytes += static_cast<size_t>(std::max(0, packet->size));
+        {
+          const long long arrivedMs = steadyNowMs();
+          if (lastPacketMs > 0 && arrivedMs - lastPacketMs < 600) {
+            activeMs += arrivedMs - lastPacketMs;
+            activeBytes += static_cast<size_t>(std::max(0, packet->size));
+          }
+          lastPacketMs = arrivedMs;
+          if (activeMs >= 3000) {
+            feedDownloadEstimate(static_cast<int>(activeBytes * 8 / static_cast<size_t>(activeMs)));
+            activeMs = 0;
+            activeBytes = 0;
+          }
+        }
+        const int64_t ptsMs = packet->stream_index == impl->videoStreamIndex
+          ? packetPtsMs(impl->format, packet) : -1;
+        size_t queuedBytes = 0;
+        int64_t bufferedMs = -1;
+        {
+          std::lock_guard<std::mutex> lock(impl->queueMutex);
+          impl->queuedBytes += static_cast<size_t>(std::max(0, packet->size));
+          impl->queue.push_back(packet);
+          if (ptsMs >= 0) {
+            impl->lastQueuedVideoMs = ptsMs;
+            if (impl->firstQueuedVideoMs < 0) impl->firstQueuedVideoMs = ptsMs;
+          }
+          queuedBytes = impl->queuedBytes;
+          if (impl->lastQueuedVideoMs >= 0 && impl->lastTakenVideoMs >= 0) {
+            bufferedMs = impl->lastQueuedVideoMs - impl->lastTakenVideoMs;
+          }
+          impl->queueCv.notify_all();
+        }
+
+        const long long now = steadyNowMs();
+        if (now - statsStartMs >= 5000) {
+          const double seconds = (now - statsStartMs) / 1000.0;
+          logLinef(
+            "[KBORE][PLAYBACK][READER] download %.0f kbps | estimate %d kbps | buffered %lld ms (%zu KB)",
+            statsBytes * 8.0 / 1000.0 / seconds,
+            gDownloadEstimateKbps.load(),
+            static_cast<long long>(bufferedMs),
+            queuedBytes / 1024
+          );
+          statsStartMs = now;
+          statsBytes = 0;
+        }
+        continue;
+      }
+
+      av_packet_free(&packet);
+      if (impl->readerStop.load()) break;
+
+      if (ret == AVERROR_EOF) {
+        result = ret;
+        break;
+      }
+
+      if (ret == AVERROR(EAGAIN)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        continue;
+      }
+
+      // Live streams hit transient network errors; keep trying for a while before giving up.
+      ++consecutiveErrors;
+      if (consecutiveErrors == 1 || consecutiveErrors % 10 == 0) {
+        logLinef("[KBORE][PLAYBACK][READER] read error #%d: %s", consecutiveErrors, ffmpegError(ret).c_str());
+      }
+      if (consecutiveErrors >= kMaxConsecutiveErrors) {
+        result = ret;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    }
+
+    std::lock_guard<std::mutex> lock(impl->queueMutex);
+    impl->readerResult = result < 0 ? result : AVERROR_EXIT;
+    impl->queueCv.notify_all();
+  });
+#endif
+}
+
+void NativeDemuxer::stopReader() {
+#ifdef NSTV_USE_FFMPEG
+  if (!impl_) {
+    return;
+  }
+
+  if (impl_->reader.joinable()) {
+    impl_->readerStop = true;  // also interrupts a blocking av_read_frame (interrupt callback)
+    impl_->queueCv.notify_all();
+    impl_->reader.join();
+  }
+  impl_->readerStop = false;
+
+  std::lock_guard<std::mutex> lock(impl_->queueMutex);
+  for (AVPacket *packet : impl_->queue) {
+    av_packet_free(&packet);
+  }
+  impl_->queue.clear();
+  impl_->queuedBytes = 0;
+  impl_->readerResult = 0;
+#endif
+}
+
+bool NativeDemuxer::openHlsVariant(const std::vector<HlsVariant> &variants, int index) {
+  if (index < 0 || index >= static_cast<int>(variants.size())) {
+    error_ = "NativeDemuxer: invalid HLS variant";
+    return false;
+  }
+  const std::vector<HlsVariant> list = variants;  // open() resets state; keep our own copy
+  skipVariantSelection_ = true;
+  const bool ok = open(list[static_cast<size_t>(index)].url);
+  skipVariantSelection_ = false;
+  hlsVariants_ = list;
+  currentHlsVariant_ = index;
+  return ok;
+}
+
+int NativeDemuxer::downloadEstimateKbps() {
+#ifdef NSTV_USE_FFMPEG
+  return gDownloadEstimateKbps.load();
+#else
+  return 0;
+#endif
+}
+
+int NativeDemuxer::pickHlsVariant(const std::vector<HlsVariant> &variants, int estimateKbps) {
+  if (variants.empty()) return -1;
+  // Before anything was measured assume a modest connection; then keep a 25% margin.
+  const int64_t budgetBps = static_cast<int64_t>(estimateKbps > 0 ? estimateKbps : 2500) * 1000 * 3 / 4;
+  int chosen = -1;
+  for (int i = 0; i < static_cast<int>(variants.size()); ++i) {
+    const HlsVariant &v = variants[static_cast<size_t>(i)];
+    if (v.height > 1080) continue;
+    if (v.bandwidth <= budgetBps) chosen = i;  // sorted ascending: keep the highest that fits
+  }
+  return chosen >= 0 ? chosen : 0;
+}
+
+int64_t NativeDemuxer::bufferedMs() const {
+#ifdef NSTV_USE_FFMPEG
+  if (!impl_) return 0;
+  std::lock_guard<std::mutex> lock(impl_->queueMutex);
+  if (impl_->lastQueuedVideoMs < 0) return 0;
+  const int64_t from = impl_->lastTakenVideoMs >= 0 ? impl_->lastTakenVideoMs : impl_->firstQueuedVideoMs;
+  return from >= 0 ? std::max<int64_t>(0, impl_->lastQueuedVideoMs - from) : 0;
+#else
+  return 0;
+#endif
+}
+
+int64_t NativeDemuxer::lastTakenVideoPtsMs() const {
+#ifdef NSTV_USE_FFMPEG
+  if (!impl_) return -1;
+  std::lock_guard<std::mutex> lock(impl_->queueMutex);
+  return impl_->lastTakenVideoMs;
+#else
+  return -1;
+#endif
+}
+
+int NativeDemuxer::emptyEvents() const {
+#ifdef NSTV_USE_FFMPEG
+  return impl_ ? impl_->emptyEvents.load() : 0;
+#else
+  return 0;
+#endif
+}
+
+bool NativeDemuxer::prepareSwitchAfter(int64_t afterPtsMs, bool acceptAny) {
+#ifdef NSTV_USE_FFMPEG
+  if (!impl_ || !impl_->format || impl_->videoStreamIndex < 0) return false;
+  std::lock_guard<std::mutex> lock(impl_->queueMutex);
+
+  // Renditions of one live stream normally share timestamps. If these are far from the
+  // previous stream's (different encoders), continuity is impossible: take the first keyframe.
+  const bool misaligned = afterPtsMs >= 0 && impl_->lastQueuedVideoMs >= 0 &&
+    std::llabs(impl_->lastQueuedVideoMs - afterPtsMs) > 120000;
+
+  size_t index = 0;
+  int64_t keyPts = -1;
+  for (; index < impl_->queue.size(); ++index) {
+    const AVPacket *packet = impl_->queue[index];
+    if (packet->stream_index != impl_->videoStreamIndex || !(packet->flags & AV_PKT_FLAG_KEY)) continue;
+    const int64_t pts = packetPtsMs(impl_->format, packet);
+    if (pts < 0) continue;
+    if (acceptAny || misaligned || afterPtsMs < 0 || pts > afterPtsMs) {
+      keyPts = pts;
+      break;
+    }
+  }
+  if (keyPts < 0) return false;
+  if (!acceptAny && impl_->lastQueuedVideoMs - keyPts < 1000) return false;
+
+  for (size_t i = 0; i < index; ++i) {
+    AVPacket *packet = impl_->queue.front();
+    impl_->queue.pop_front();
+    impl_->queuedBytes -= std::min(impl_->queuedBytes, static_cast<size_t>(std::max(0, packet->size)));
+    av_packet_free(&packet);
+  }
+  impl_->lastTakenVideoMs = keyPts;
+  impl_->queueCv.notify_all();
+  return true;
+#else
+  (void)afterPtsMs;
+  (void)acceptAny;
+  return false;
+#endif
+}
+
+void NativeDemuxer::setPacketWaitMs(int waitMs) {
+#ifdef NSTV_USE_FFMPEG
+  if (impl_) {
+    impl_->packetWaitMs = std::max(0, waitMs);
+  }
+#else
+  (void)waitMs;
+#endif
+}
+
+#ifdef NSTV_USE_FFMPEG
+int NativeDemuxer::readPacket(AVPacket *packet) {
+  if (!impl_ || !packet) {
+    return AVERROR(EINVAL);
+  }
+
+  std::unique_lock<std::mutex> lock(impl_->queueMutex);
+  const int waitMs = impl_->packetWaitMs.load();
+  if (impl_->queue.empty() && impl_->readerResult == 0 && waitMs > 0) {
+    impl_->queueCv.wait_for(lock, std::chrono::milliseconds(waitMs), [this]() {
+      return !impl_->queue.empty() || impl_->readerResult != 0;
+    });
+  }
+
+  if (impl_->queue.empty()) {
+    return impl_->readerResult < 0 ? impl_->readerResult : 0;
+  }
+
+  AVPacket *queued = impl_->queue.front();
+  impl_->queue.pop_front();
+  if (queued->stream_index == impl_->videoStreamIndex) {
+    const int64_t ptsMs = packetPtsMs(impl_->format, queued);
+    if (ptsMs >= 0) impl_->lastTakenVideoMs = ptsMs;
+  }
+  if (impl_->queue.empty() && impl_->readerResult == 0) {
+    ++impl_->emptyEvents;
+  }
+  if (impl_->queue.empty() && impl_->readerResult == 0 && steadyNowMs() - impl_->lastEmptyLogMs > 2000) {
+    impl_->lastEmptyLogMs = steadyNowMs();
+    logLine("[KBORE][PLAYBACK][READER] buffer ran empty (download slower than playback)");
+  }
+  impl_->queuedBytes -= std::min(impl_->queuedBytes, static_cast<size_t>(std::max(0, queued->size)));
+  impl_->queueCv.notify_all();
+  lock.unlock();
+
+  av_packet_move_ref(packet, queued);
+  av_packet_free(&queued);
+  return 1;
+}
+#endif
 
 #ifdef NSTV_USE_FFMPEG
 AVFormatContext *NativeDemuxer::formatContext() const {

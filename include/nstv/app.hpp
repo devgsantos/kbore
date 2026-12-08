@@ -233,6 +233,7 @@ private:
   void finishNativePlaybackResult(const Channel &channel, bool opened);
   void startStreamProbe(const Channel &channel, int attempt);
   void cancelStreamProbe();
+  void abortRunningStreamProbe();
   void updateStreamProbe();
   void streamProbeLoop(std::string url);
   void renderSplashGraphic();

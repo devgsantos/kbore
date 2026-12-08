@@ -273,6 +273,7 @@ Config loadConfig() {
         cfg.pageSize = json["pageSize"].asInt(20);
         cfg.preloadThreshold = json["preloadThreshold"].asInt(8);
         cfg.useUnicodeIcons = json["useUnicodeIcons"].asBool(false);
+        cfg.dynamicStreaming = json["dynamic_streaming"].asBool(false);
         cfg.playbackSleepBehavior = playbackSleepBehaviorFromString(
           json["playback_sleep_behavior"].asString(json["playbackSleepBehavior"].asString("docked_only"))
         );
@@ -467,6 +468,7 @@ bool saveConfig(const Config &config) {
   json["pageSize"] = config.pageSize;
   json["preloadThreshold"] = config.preloadThreshold;
   json["useUnicodeIcons"] = config.useUnicodeIcons;
+  json["dynamic_streaming"] = config.dynamicStreaming;
   json["playback_sleep_behavior"] = toString(config.playbackSleepBehavior);
   json["docked_sleep_timer_minutes"] = config.dockedSleepTimerMinutes;
   json["battery_sleep_timeout_minutes"] = config.batterySleepTimeoutMinutes;

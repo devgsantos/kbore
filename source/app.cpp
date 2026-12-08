@@ -178,7 +178,7 @@ struct SettingsSectionDef {
 const std::vector<SettingsSectionDef> &settingsSections() {
   static const std::vector<SettingsSectionDef> sections = {
     {"playlist", "Playlists", "Choose the active list or add a new source.", {}},
-    {"player-play", "Playback", "How the console behaves while a channel or movie is playing.", {1, 2, 3, 4}},
+    {"player-play", "Playback", "How the console behaves while a channel or movie is playing.", {1, 2, 3, 4, 9}},
     {"calendar", "TV guide", "Programme times and how long guide data is kept.", {0, 7}},
     {"shield-lock", "Parental control", "Hide categories or require a PIN to open them.", {5}},
     {"refresh", "Updates", "How long playlists are served from cache before reloading.", {6}},
@@ -2481,6 +2481,10 @@ void App::handle(Button button) {
             : nextOptionValue(state_.config.epgRefreshHours, std::vector<int>{0, 3, 6, 12, 24}, direction);
           saveConfig(state_.config);
           state_.message = tr("EPG refresh: ") + formatHoursOption(state_.config.epgRefreshHours);
+        } else if (state_.selectedSettingsOption == 9) {
+          state_.config.dynamicStreaming = button == Button::FavoriteToggle ? false : !state_.config.dynamicStreaming;
+          saveConfig(state_.config);
+          state_.message = std::string(tr("Dynamic streaming: ")) + (state_.config.dynamicStreaming ? tr("On") : tr("Off"));
         } else if (state_.selectedSettingsOption == 8) {
           // Y returns to "follow the console language".
           state_.config.uiLanguage = button == Button::FavoriteToggle
@@ -4656,7 +4660,9 @@ void App::streamProbeLoop(std::string url) {
       std::lock_guard<std::mutex> lock(streamProbeMutex_);
       streamProbeError_ = friendly;
       streamProbeDetail_ = error;
-      streamProbeRetryable_ = !httpClientError;
+      // A missing protocol (e.g. HTTPS without TLS in FFmpeg) fails the same way every time.
+      const bool protocolMissing = error.find("Protocol not found") != std::string::npos;
+      streamProbeRetryable_ = !httpClientError && !protocolMissing;
     }
     streamProbeState_ = StreamProbeState::Failed;
     return;
@@ -4671,8 +4677,9 @@ void App::startStreamProbe(const Channel &channel, int attempt) {
   streamProbeCancel_ = false;
 
   if (streamProbeThread_.joinable()) {
-    // A cancelled connection is still finishing (it cannot be interrupted); start this one as soon
-    // as it returns, from updateStreamProbe(). The UI stays responsive meanwhile.
+    // A previous connection is still finishing; abort it and start this one as soon as it
+    // returns, from updateStreamProbe(). The UI stays responsive meanwhile.
+    abortRunningStreamProbe();
     streamProbeQueued_ = true;
     state_.message = tr("Connecting");
     return;
@@ -4680,6 +4687,7 @@ void App::startStreamProbe(const Channel &channel, int attempt) {
 
   streamProbeQueued_ = false;
   pendingPlayer_ = createPlayerBackend();
+  pendingPlayer_->setAdaptiveStreaming(state_.config.dynamicStreaming);
   pendingPlayer_->setNativeVideoAllowed(true);
   pendingPlayer_->setOverlayVisible(true);
   streamProbeState_ = StreamProbeState::Running;
@@ -4689,8 +4697,17 @@ void App::startStreamProbe(const Channel &channel, int attempt) {
   streamProbeThread_ = std::thread(&App::streamProbeLoop, this, channel.url);
 }
 
+// Interrupts the blocking connect of the probe thread (FFmpeg interrupt callback). pendingPlayer_
+// is not reassigned while the thread runs, so the pointer is stable here.
+void App::abortRunningStreamProbe() {
+  if (streamProbeState_.load() == StreamProbeState::Running && pendingPlayer_) {
+    pendingPlayer_->abortOpen();
+  }
+}
+
 // Abandons the connection in progress without blocking: its result is discarded when it returns.
 void App::cancelStreamProbe() {
+  abortRunningStreamProbe();
   streamProbeCancel_ = true;
   streamProbeQueued_ = false;
   streamProbeRetryAtMs_ = 0;
@@ -4792,6 +4809,7 @@ void App::startNativePlayback(const Channel &channel) {
   render();
 
   std::unique_ptr<IPlayerBackend> player = createPlayerBackend();
+  player->setAdaptiveStreaming(state_.config.dynamicStreaming);
   player->setNativeVideoAllowed(true);
   player->setOverlayVisible(true);
   if (!player->openInput(channel.url)) {
@@ -7946,6 +7964,11 @@ void App::renderSettingsGraphic() {
       case 8: return {"language", tr("Interface language"),
         state_.config.uiLanguage.empty() ? tr("Follows the console language until you pick one.") : tr("Language used by the interface."),
         uiLanguageLabel(uiLanguage()), false};
+      case 9: return {"device-tv", tr("Dynamic streaming"),
+        state_.config.dynamicStreaming
+          ? tr("Quality follows the connection while a channel plays.")
+          : tr("Opens the best quality the connection allows and keeps it."),
+        state_.config.dynamicStreaming ? tr("On") : tr("Off"), false};
       case kOptionAddM3u: return {"plus", tr("Add M3U playlist"), tr("Type or paste an M3U link with the Switch keyboard."), "", true};
       case kOptionAddXtream: return {"plus", tr("Add Xtream account"), tr("Server, username and password from your provider."), "", true};
       default:

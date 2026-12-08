@@ -7,7 +7,9 @@
 #include "nstv/native_video_renderer.hpp"
 
 #include <cstdint>
+#include <atomic>
 #include <memory>
+#include <thread>
 #include <string>
 
 namespace nstv {
@@ -20,6 +22,8 @@ public:
   bool open(const std::string &url) override;
   bool openInput(const std::string &url) override;
   bool finishOpen() override;
+  void abortOpen() override { demuxer_->requestAbort(); }
+  void setAdaptiveStreaming(bool enabled) override { adaptiveStreaming_ = enabled; }
   void close() override;
   bool update() override;
   void togglePause() override;
@@ -61,7 +65,8 @@ private:
   Bitmap emptyFrame_;
   YuvFrame yuvFrame_;
 
-  NativeDemuxer demuxer_;
+  // A pointer so a live HLS stream can be swapped for another quality while playing.
+  std::unique_ptr<NativeDemuxer> demuxer_ = std::make_unique<NativeDemuxer>();
   NativeDecoder decoder_;
   NativeHwDeviceProbe hwProbe_;
   std::unique_ptr<INativeVideoRenderer> nativeRenderer_;
@@ -104,6 +109,25 @@ private:
   int fallbackFrameIntervalMs_ = 33;  // ~30 FPS fallback, adjusted for smoother display sync on 60Hz screen
   int currentFrameIntervalMs_ = 40;
   int cpuFrameCostAvgMs_ = 0;
+
+  // Dynamic streaming (HLS live): the next quality is opened on switchThread_ while the current
+  // one keeps playing, then swapped in at a keyframe.
+  bool adaptiveStreaming_ = false;
+  std::unique_ptr<NativeDemuxer> switchDemuxer_;
+  std::thread switchThread_;
+  std::atomic<int> switchState_{0};  // 0 idle, 1 opening, 2 opened, 3 failed
+  int switchTarget_ = -1;
+  long long switchStartedMs_ = 0;
+  long long lastSwitchMs_ = 0;
+  long long nextAdaptiveCheckMs_ = 0;
+  long long upCandidateSinceMs_ = 0;
+  int lastEmptyEvents_ = 0;
+
+  bool updateAdaptiveStreaming(long long now);
+  void startVariantSwitch(int target, long long now, const char *reason);
+  void cancelVariantSwitch();
+  bool openDecodersFor(NativeDemuxer &demuxer);
+  void swapToSwitchDemuxer();
 
   int decodedFrames_ = 0;
   int droppedFrames_ = 0;

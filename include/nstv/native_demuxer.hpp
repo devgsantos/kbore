@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #ifdef NSTV_USE_FFMPEG
 extern "C" {
@@ -25,6 +26,13 @@ struct NativeStreamInfo {
   int channels = 0;
 };
 
+// One rendition of an HLS master playlist (sorted by bandwidth, lowest first).
+struct HlsVariant {
+  int64_t bandwidth = 0;  // bits per second, from EXT-X-STREAM-INF
+  int height = 0;         // 0 when the playlist does not say
+  std::string url;
+};
+
 class NativeDemuxer {
 public:
   struct Impl;
@@ -44,6 +52,43 @@ public:
   void beginIoGuard(int timeoutMs);
   void endIoGuard();
   bool wasIoInterrupted() const;
+
+  // Thread-safe: aborts a connection in progress (open() returns false promptly). One-shot: the
+  // demuxer is then only good for close(); a new connection uses a new player backend.
+  void requestAbort();
+
+  // Background packet reader, started by open() and stopped by close()/around seeks.
+  void startReader();
+  void stopReader();
+  // How long readPacket() may wait for the reader when nothing is queued (0: never block).
+  void setPacketWaitMs(int waitMs);
+#ifdef NSTV_USE_FFMPEG
+  // 1: packet moved into `packet`; 0: nothing buffered yet; <0: the stream ended or failed.
+  int readPacket(AVPacket *packet);
+#endif
+
+  // HLS renditions of the stream that was opened (empty when it was not a multi-quality master).
+  const std::vector<HlsVariant> &hlsVariants() const { return hlsVariants_; }
+  int currentHlsVariant() const { return currentHlsVariant_; }
+  // Opens one rendition directly, keeping the list (used to switch quality while playing).
+  bool openHlsVariant(const std::vector<HlsVariant> &variants, int index);
+
+  // Seconds of video queued by the background reader, and how often the queue ran dry.
+  int64_t bufferedMs() const;
+  int64_t lastTakenVideoPtsMs() const;
+  int emptyEvents() const;
+  // Drops queued packets before the first video keyframe after `afterPtsMs` (or the first
+  // keyframe at all with acceptAny), so playback continues where the previous stream was.
+  // False until such a keyframe and ~1 s of video after it are queued.
+  bool prepareSwitchAfter(int64_t afterPtsMs, bool acceptAny);
+
+  // Measured download speed shared by all streams (kbps, 0 = not measured yet).
+  static int downloadEstimateKbps();
+  // Best rendition (up to 1080p) whose bitrate fits the estimate; the lowest if none fits.
+  static int pickHlsVariant(const std::vector<HlsVariant> &variants, int estimateKbps);
+
+  // Upper bound for the whole connection step of open() (not counting stream-info probing).
+  static constexpr int kOpenBudgetMs = 25000;
 
   bool isOpen() const { return open_; }
 
@@ -69,6 +114,10 @@ private:
 
   NativeStreamInfo video_;
   NativeStreamInfo audio_;
+
+  std::vector<HlsVariant> hlsVariants_;
+  int currentHlsVariant_ = -1;
+  bool skipVariantSelection_ = false;
 
   void resetState();
 };

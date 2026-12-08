@@ -51,6 +51,8 @@ COMMON_LDFLAGS="-fPIE -specs=$DEVKITPRO/libnx/switch.specs -L$DEVKITPRO/libnx/li
   --disable-shared \
   --enable-pic \
   --enable-gpl \
+  --enable-version3 \
+  --enable-mbedtls \
   --enable-nvtegra \
   --disable-programs \
   --disable-doc \
