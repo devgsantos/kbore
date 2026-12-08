@@ -45,8 +45,9 @@ seek ready position=2405951 ...
 - Show a "loading" indicator on the progress bar while `seekStatus() == 1` or while no frame has
   been shown yet.
 - Show the target position right away. `positionMs()` already returns it.
-- Use a larger first HTTP read after the seek, or a parallel connection. This needs care: see
-  the memory note on Switch network limits, where extra connections starved other streams.
+- Use a larger first HTTP read after the seek, or a parallel connection. This needs care: in
+  earlier tests, extra network threads and connections on the Switch starved the stream's own
+  connections.
 
 ## 3. A long frame when a stream opens
 
