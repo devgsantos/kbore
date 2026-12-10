@@ -26,6 +26,9 @@ public:
   virtual void abortOpen() {}
   // HLS live: switch quality while playing (true) or keep the quality chosen at open (false).
   virtual void setAdaptiveStreaming(bool enabled) { (void)enabled; }
+  // Lip sync: user adjustment, in ms, on top of the backend's built-in video delay
+  // (> 0: video later, < 0: earlier). Applied when audio starts.
+  virtual void setAudioDelayMs(int ms) { (void)ms; }
   virtual void close() = 0;
   virtual bool update() = 0;
   virtual void togglePause() = 0;

@@ -24,6 +24,12 @@ public:
   bool finishOpen() override;
   void abortOpen() override { demuxer_->requestAbort(); }
   void setAdaptiveStreaming(bool enabled) override { adaptiveStreaming_ = enabled; }
+  // Tuned by ear on device: audio came out ~140 ms after the picture with no adjustment.
+  static constexpr int kBaseAudioDelayMs = 140;
+  void setAudioDelayMs(int ms) override {
+    const int total = kBaseAudioDelayMs + ms;
+    audioDelayMs_ = total < 0 ? 0 : (total > 260 ? 260 : total);
+  }
   void close() override;
   bool update() override;
   void togglePause() override;
@@ -90,6 +96,8 @@ private:
   int64_t lastPtsMs_ = -1;
 
   long long playbackStartMs_ = 0;
+  int audioDelayMs_ = kBaseAudioDelayMs;  // total video hold; see holdVideoForAudioDelay
+  void holdVideoForAudioDelay();
   long long lastFrameWallMs_ = 0;
   long long lastPresentedVideoWallMs_ = 0;
   long long nextFrameDueMs_ = 0;

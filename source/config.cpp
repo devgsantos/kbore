@@ -274,6 +274,7 @@ Config loadConfig() {
         cfg.preloadThreshold = json["preloadThreshold"].asInt(8);
         cfg.useUnicodeIcons = json["useUnicodeIcons"].asBool(false);
         cfg.dynamicStreaming = json["dynamic_streaming"].asBool(false);
+        cfg.audioDelayMs = std::clamp(json["audio_delay_ms"].asInt(0), -140, 120);
         cfg.playbackSleepBehavior = playbackSleepBehaviorFromString(
           json["playback_sleep_behavior"].asString(json["playbackSleepBehavior"].asString("docked_only"))
         );
@@ -469,6 +470,7 @@ bool saveConfig(const Config &config) {
   json["preloadThreshold"] = config.preloadThreshold;
   json["useUnicodeIcons"] = config.useUnicodeIcons;
   json["dynamic_streaming"] = config.dynamicStreaming;
+  json["audio_delay_ms"] = config.audioDelayMs;
   json["playback_sleep_behavior"] = toString(config.playbackSleepBehavior);
   json["docked_sleep_timer_minutes"] = config.dockedSleepTimerMinutes;
   json["battery_sleep_timeout_minutes"] = config.batterySleepTimeoutMinutes;

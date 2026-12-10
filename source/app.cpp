@@ -155,6 +155,14 @@ std::string formatHoursOption(int hours) {
   return std::to_string(hours) + tr(" hours");
 }
 
+std::string formatAudioDelay(int ms) {
+  if (ms == 0) {
+    return tr("Default");
+  }
+
+  return (ms > 0 ? "+" : "") + std::to_string(ms) + " ms";
+}
+
 bool isNetworkStreamUrl(const std::string &url) {
   auto startsWith = [&](const char *prefix) {
     const std::size_t n = std::strlen(prefix);
@@ -178,7 +186,7 @@ struct SettingsSectionDef {
 const std::vector<SettingsSectionDef> &settingsSections() {
   static const std::vector<SettingsSectionDef> sections = {
     {"playlist", "Playlists", "Choose the active list or add a new source.", {}},
-    {"player-play", "Playback", "How the console behaves while a channel or movie is playing.", {1, 2, 3, 4, 9}},
+    {"player-play", "Playback", "How the console behaves while a channel or movie is playing.", {1, 2, 3, 4, 9, 10}},
     {"calendar", "TV guide", "Programme times and how long guide data is kept.", {0, 7}},
     {"shield-lock", "Parental control", "Hide categories or require a PIN to open them.", {5}},
     {"refresh", "Updates", "How long playlists are served from cache before reloading.", {6}},
@@ -2485,6 +2493,14 @@ void App::handle(Button button) {
           state_.config.dynamicStreaming = button == Button::FavoriteToggle ? false : !state_.config.dynamicStreaming;
           saveConfig(state_.config);
           state_.message = std::string(tr("Dynamic streaming: ")) + (state_.config.dynamicStreaming ? tr("On") : tr("Off"));
+        } else if (state_.selectedSettingsOption == 10) {
+          state_.config.audioDelayMs = button == Button::FavoriteToggle
+            ? 0
+            : nextOptionValue(state_.config.audioDelayMs,
+                std::vector<int>{-140, -120, -100, -80, -60, -40, -20, 0, 20, 40, 60, 80, 100, 120}, direction);
+          saveConfig(state_.config);
+          state_.message = tr("Audio sync: ") + formatAudioDelay(state_.config.audioDelayMs) +
+            tr(" (applies to the next channel opened)");
         } else if (state_.selectedSettingsOption == 8) {
           // Y returns to "follow the console language".
           state_.config.uiLanguage = button == Button::FavoriteToggle
@@ -4688,6 +4704,7 @@ void App::startStreamProbe(const Channel &channel, int attempt) {
   streamProbeQueued_ = false;
   pendingPlayer_ = createPlayerBackend();
   pendingPlayer_->setAdaptiveStreaming(state_.config.dynamicStreaming);
+  pendingPlayer_->setAudioDelayMs(state_.config.audioDelayMs);
   pendingPlayer_->setNativeVideoAllowed(true);
   pendingPlayer_->setOverlayVisible(true);
   streamProbeState_ = StreamProbeState::Running;
@@ -4810,6 +4827,7 @@ void App::startNativePlayback(const Channel &channel) {
 
   std::unique_ptr<IPlayerBackend> player = createPlayerBackend();
   player->setAdaptiveStreaming(state_.config.dynamicStreaming);
+  player->setAudioDelayMs(state_.config.audioDelayMs);
   player->setNativeVideoAllowed(true);
   player->setOverlayVisible(true);
   if (!player->openInput(channel.url)) {
@@ -7969,6 +7987,9 @@ void App::renderSettingsGraphic() {
           ? tr("Quality follows the connection while a channel plays.")
           : tr("Opens the best quality the connection allows and keeps it."),
         state_.config.dynamicStreaming ? tr("On") : tr("Off"), false};
+      case 10: return {"clock", tr("Audio sync"),
+        tr("Speech after the lips: raise. Before the lips: lower. Y resets."),
+        formatAudioDelay(state_.config.audioDelayMs), false};
       case kOptionAddM3u: return {"plus", tr("Add M3U playlist"), tr("Type or paste an M3U link with the Switch keyboard."), "", true};
       case kOptionAddXtream: return {"plus", tr("Add Xtream account"), tr("Server, username and password from your provider."), "", true};
       default:
