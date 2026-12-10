@@ -9,6 +9,8 @@
 #include <thread>
 #include <chrono>
 #include <cctype>
+#include <cstdarg>
+#include <cstring>
 #include <cstdlib>
 #include <sstream>
 #include <string>
@@ -81,6 +83,95 @@ long long steadyNowMs() {
     clock::now().time_since_epoch()
   ).count();
 }
+
+#ifndef NSTV_PRODUCTION_BUILD
+/*
+  Stage trace for stream opening (development builds). The open is bounded by kOpenBudgetMs and
+  failed with "connection timed out after 25 s" right after DNS had resolved in tens of ms, with
+  nothing showing where the time went. While an OpenTrace is alive on a thread, FFmpeg's own log
+  lines from that thread (TCP connect attempts and the address they target, each HTTP request
+  including redirects, HTTP errors, segment opens) go to kbore.log with the time since the open
+  started. Other threads keep FFmpeg's default logging, unchanged.
+*/
+thread_local bool tOpenTraceActive = false;
+thread_local long long tOpenTraceStartMs = 0;
+thread_local int tOpenTraceLines = 0;
+constexpr int kOpenTraceMaxLines = 80;
+constexpr size_t kOpenTraceMaxChars = 300;
+
+std::mutex &openTraceMutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+int g_openTraceUsers = 0;  // guarded by openTraceMutex
+
+void openTraceLogCallback(void *avcl, int level, const char *fmt, va_list vl) {
+  if (!tOpenTraceActive) {
+    // Keep the default behaviour for everything else, as if the level were still AV_LOG_INFO.
+    if (level <= AV_LOG_INFO) av_log_default_callback(avcl, level, fmt, vl);
+    return;
+  }
+  const bool request = level == AV_LOG_DEBUG && fmt && std::strncmp(fmt, "request:", 8) == 0;
+  if (level > AV_LOG_VERBOSE && !request) return;
+  if (tOpenTraceLines >= kOpenTraceMaxLines) return;
+
+  char line[1024] = {};
+  int printPrefix = 1;
+  va_list copy;
+  va_copy(copy, vl);
+  av_log_format_line2(avcl, level, fmt, copy, line, sizeof(line), &printPrefix);
+  va_end(copy);
+
+  std::string text(line);
+  if (request) {
+    // Only the request line ("GET /path HTTP/1.1") and the Host header matter here.
+    std::string host;
+    const size_t hostPos = text.find("\r\nHost: ");
+    if (hostPos != std::string::npos) {
+      const size_t end = text.find("\r\n", hostPos + 2);
+      host = text.substr(hostPos + 2, end == std::string::npos ? std::string::npos : end - hostPos - 2);
+    }
+    const size_t cut = text.find_first_of("\r\n");
+    if (cut != std::string::npos) text.resize(cut);
+    if (!host.empty()) text += " | " + host;
+  }
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+  if (text.empty()) return;
+  if (text.size() > kOpenTraceMaxChars) text = text.substr(0, kOpenTraceMaxChars) + "...";
+
+  ++tOpenTraceLines;
+  logLinef("[KBORE][NETWORK][FFMPEG] +%lld ms %s", steadyNowMs() - tOpenTraceStartMs, text.c_str());
+}
+
+class OpenTrace {
+public:
+  OpenTrace() {
+    tOpenTraceActive = true;
+    tOpenTraceStartMs = steadyNowMs();
+    tOpenTraceLines = 0;
+    std::lock_guard<std::mutex> lock(openTraceMutex());
+    static bool installed = false;
+    if (!installed) {
+      av_log_set_callback(openTraceLogCallback);
+      installed = true;
+    }
+    // av_log drops messages above the global level before calling back; raise it only while an
+    // open is being traced so decoding threads don't pay for debug messages the rest of the time.
+    if (g_openTraceUsers++ == 0) av_log_set_level(AV_LOG_DEBUG);
+  }
+
+  ~OpenTrace() {
+    tOpenTraceActive = false;
+    std::lock_guard<std::mutex> lock(openTraceMutex());
+    if (--g_openTraceUsers == 0) av_log_set_level(AV_LOG_INFO);
+  }
+
+  OpenTrace(const OpenTrace &) = delete;
+  OpenTrace &operator=(const OpenTrace &) = delete;
+};
+#else
+class OpenTrace {};
+#endif
 
 int demuxInterruptCallback(void *opaque) {
   auto *impl = static_cast<NativeDemuxer::Impl *>(opaque);
@@ -712,6 +803,7 @@ bool NativeDemuxer::open(const std::string &url) {
 
   // One budget for the whole connection step (redirects, header retry, HTTPS fallbacks).
   beginIoGuard(kOpenBudgetMs);
+  [[maybe_unused]] OpenTrace openTrace;  // logs FFmpeg's connect/request stages for this open (dev builds)
 
   int ret = AVERROR(EINVAL);
   bool openedVariant = false;
