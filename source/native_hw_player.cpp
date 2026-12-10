@@ -67,6 +67,23 @@ void NativeHwPlayerBackend::resetClock() {
   seekDecodeFailures_ = 0;
 }
 
+/*
+  Lip sync. Called right after audio starts: the video waits audioDelayMs_ once (the built-in
+  kBaseAudioDelayMs, 140 ms, tuned by ear on device, plus Settings > Playback > Audio sync), so every later frame shows that much later relative to the audio.
+  playbackStartMs_ moves with it, so the wall-clock controller sees no change in delay. A single
+  hold, not a continuous correction: audio is decoded as video packets are pulled, so holding the
+  video repeatedly would starve the audio queue (tried; it caused rhythmic dropouts).
+*/
+void NativeHwPlayerBackend::holdVideoForAudioDelay() {
+  if (audioDelayMs_ <= 0 || !clockStarted_) {
+    return;
+  }
+
+  playbackStartMs_ += audioDelayMs_;
+  nextFrameDueMs_ += audioDelayMs_;
+  logLinef("[KBORE][PLAYBACK][AVSYNC] video held %d ms for the audio sync setting", audioDelayMs_);
+}
+
 void NativeHwPlayerBackend::resetClockToCurrentFrame(long long now) {
   const NativeFrameInfo &info = decoder_.latestFrameInfo();
 
@@ -550,6 +567,7 @@ bool NativeHwPlayerBackend::finishSeekAfterFrame(long long now) {
 
   if (!paused_) {
     decoder_.startAudio();
+    holdVideoForAudioDelay();
   }
 
   logLinef(
@@ -572,6 +590,7 @@ void NativeHwPlayerBackend::cancelSeekRecovery(long long now, const char *reason
 
   if (!paused_) {
     decoder_.startAudio();
+    holdVideoForAudioDelay();
   }
 
   logLinef(
@@ -865,6 +884,7 @@ bool NativeHwPlayerBackend::finishOpen() {
   lastPresentedVideoWallMs_ = nowMs();
 
   decoder_.startAudio();
+  holdVideoForAudioDelay();
 
   error_.clear();
   open_ = true;

@@ -66,6 +66,10 @@ struct Config {
   // HLS with several qualities: false = open the best quality that fits the measured download
   // speed and keep it; true = also switch quality up/down while a live channel plays.
   bool dynamicStreaming = false;
+  // Lip sync adjustment on top of the built-in video delay (NativeHwPlayerBackend::
+  // kBaseAudioDelayMs, 140 ms): > 0 shows the video later, < 0 earlier. -140..120 in 20 ms steps;
+  // 0 is the default.
+  int audioDelayMs = 0;
 
   // Playback sleep policy. Dashboard always follows the system.
   // DockedOnly is the recommended default: prevent sleep during docked playback,
