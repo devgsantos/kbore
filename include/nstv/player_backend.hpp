@@ -21,6 +21,11 @@ public:
     return true;
   }
   virtual bool finishOpen() { return open(pendingInputUrl_); }
+  // Thread-safe: makes an openInput() running on another thread return false promptly. The
+  // backend is then only good for close().
+  virtual void abortOpen() {}
+  // HLS live: switch quality while playing (true) or keep the quality chosen at open (false).
+  virtual void setAdaptiveStreaming(bool enabled) { (void)enabled; }
   virtual void close() = 0;
   virtual bool update() = 0;
   virtual void togglePause() = 0;

@@ -63,6 +63,9 @@ struct Config {
   int pageSize = 20;
   int preloadThreshold = 8;
   bool useUnicodeIcons = false;
+  // HLS with several qualities: false = open the best quality that fits the measured download
+  // speed and keep it; true = also switch quality up/down while a live channel plays.
+  bool dynamicStreaming = false;
 
   // Playback sleep policy. Dashboard always follows the system.
   // DockedOnly is the recommended default: prevent sleep during docked playback,

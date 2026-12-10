@@ -1200,14 +1200,13 @@ bool NativeDecoder::decodeAudioOnly(NativeDemuxer &demuxer, int maxPackets) {
   }
 
   for (int i = 0; i < maxPackets; ++i) {
-    demuxer.beginIoGuard(900);
-    int ret = av_read_frame(format, impl_->packet);
-    const bool interrupted = demuxer.wasIoInterrupted();
-    demuxer.endIoGuard();
+    // Packets come from the demuxer's background reader; 0 means none buffered yet.
+    int ret = demuxer.readPacket(impl_->packet);
+    const bool interrupted = ret == 0;
 
     if (ret < 0 || interrupted) {
       error_ = interrupted
-        ? "NativeDecoder audio-only read interrupted by IO guard"
+        ? "NativeDecoder audio-only read: waiting for stream data"
         : "NativeDecoder could not read next audio packet: " + ffmpegError(ret);
       return false;
     }
@@ -1263,14 +1262,13 @@ bool NativeDecoder::decodeNextVideoFrame(
   }
 
   for (int i = 0; i < maxPackets; ++i) {
-    demuxer.beginIoGuard(900);
-    int ret = av_read_frame(format, impl_->packet);
-    const bool interrupted = demuxer.wasIoInterrupted();
-    demuxer.endIoGuard();
+    // Packets come from the demuxer's background reader; 0 means none buffered yet.
+    int ret = demuxer.readPacket(impl_->packet);
+    const bool interrupted = ret == 0;
 
     if (ret < 0 || interrupted) {
       error_ = interrupted
-        ? "NativeDecoder video read interrupted by IO guard"
+        ? "NativeDecoder video read: waiting for stream data"
         : "NativeDecoder could not read next video frame: " + ffmpegError(ret);
       return false;
     }
@@ -1646,14 +1644,13 @@ bool NativeDecoder::decodeNextHardwareFrame(NativeDemuxer &demuxer, int maxPacke
   }
 
   for (int i = 0; i < maxPackets; ++i) {
-    demuxer.beginIoGuard(900);
-    int ret = av_read_frame(format, impl_->packet);
-    const bool interrupted = demuxer.wasIoInterrupted();
-    demuxer.endIoGuard();
+    // Packets come from the demuxer's background reader; 0 means none buffered yet.
+    int ret = demuxer.readPacket(impl_->packet);
+    const bool interrupted = ret == 0;
 
     if (ret < 0 || interrupted) {
       error_ = interrupted
-        ? "NativeDecoder hardware read interrupted by IO guard"
+        ? "NativeDecoder hardware read: waiting for stream data"
         : "NativeDecoder could not read next hardware frame: " + ffmpegError(ret);
       return false;
     }
