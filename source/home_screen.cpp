@@ -1,5 +1,6 @@
 // The Home: rows of favorites and recently added titles shown beside the rail when its first entry is selected.
 #include "nstv/app.hpp"
+#include "nstv/controller_map.hpp"
 #include "nstv/dashboard_layout.hpp"
 #include "nstv/i18n.hpp"
 
@@ -413,7 +414,7 @@ void App::renderHome() {
     gfx_.fillRoundRect(kHomeX + kHomeW / 2 - 26, y, 52, 52, 16, kSetRowFocus);
     gfx_.drawIcon("heart", kHomeX + kHomeW / 2 - 12, y + 14, 24, kSetAccent);
     centered(tr("Your favorites show up here"), y + 70, 20, kSetText, true);
-    centered(tr("Press Y on a channel, movie or series to add it."), y + 102, 15, kSetMuted, false);
+    centered(controlText(tr("Press Y on a channel, movie or series to add it."), 'Y'), y + 102, 15, kSetMuted, false);
     return;
   }
 

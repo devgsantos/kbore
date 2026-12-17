@@ -33,6 +33,13 @@ enum class Button {
   Quit
 };
 
+// Which part of the controller is connected. LeftOnly / RightOnly: a single Joy-Con.
+enum class ControllerSide {
+  Both,
+  LeftOnly,
+  RightOnly
+};
+
 enum class InputType {
   None,
   Button,
@@ -54,6 +61,8 @@ void platformExit();
 Button pollButton();
 Button pollButtonBlocking();
 InputEvent pollInput();
+// As of the last pollInput(). Always Both outside the Switch.
+ControllerSide controllerSide();
 void clearScreen();
 void presentScreen();
 void sleepMs(int ms);

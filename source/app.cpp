@@ -1,4 +1,5 @@
 #include "nstv/app.hpp"
+#include "nstv/controller_map.hpp"
 #include "nstv/dashboard_layout.hpp"
 #include "nstv/i18n.hpp"
 #include "nstv/log.hpp"
@@ -1600,7 +1601,7 @@ App::App() : api_(loadConfig()), player_(createPlayerBackend()) {
       std::to_string(state_.manifest.totalChannels) +
       tr(" channels");
   } else {
-    state_.message = tr("Press + to add an M3U or Xtream playlist");
+    state_.message = controlText(tr("Press + to add an M3U or Xtream playlist"), '+');
   }
 
   startChannelWorker();
@@ -2358,7 +2359,7 @@ void App::handle(Button button) {
           } else if (index >= 0 && index < static_cast<int>(state_.config.playlists.size())) {
             state_.pendingDeletePlaylist = index;
             state_.pendingDeleteAtMs = now;
-            state_.message = tr("Press X again to delete ") + state_.config.playlists[static_cast<std::size_t>(index)].name;
+            state_.message = controlText(tr("Press X again to delete "), 'X') + state_.config.playlists[static_cast<std::size_t>(index)].name;
           }
         }
         break;
@@ -2444,7 +2445,7 @@ void App::handle(Button button) {
             state_.selectedParentalCategory = 0;
             break;
           }
-          state_.message = tr("Press A to open parental controls");
+          state_.message = controlText(tr("Press A to open parental controls"), 'A');
         } else if (state_.selectedSettingsOption == 6) {
           state_.config.manifestRefreshHours = button == Button::FavoriteToggle
             ? 24
@@ -2520,8 +2521,8 @@ void App::handleDashboard(Button button) {
   if (button == Button::Favorite) {
     state_.channelGridView = !state_.channelGridView;
     state_.message = state_.channelGridView
-      ? tr("Grid view enabled (X)")
-      : tr("List view enabled (X)");
+      ? controlText(tr("Grid view enabled (X)"), 'X')
+      : controlText(tr("List view enabled (X)"), 'X');
     std::printf("[KBORE][INPUT] X toggled dashboard item view: %s\n", state_.channelGridView ? "grid" : "list");
     normalizeIndexes();
     loadVisibleEpgForChannelList();
@@ -6852,7 +6853,7 @@ void App::renderInfoStrip(const Channel *selectedChannel, const Channel *details
     gfx_.drawTextSize(provider, kDashRailX + 24, kDashInfoY + 44, 14, muted, false);
   } else {
     gfx_.drawTextSize(tr("No playlist yet"), kDashRailX + 24, kDashInfoY + 16, 18, text, true);
-    gfx_.drawTextSize(tr("Press + to open Settings and add an M3U playlist or Xtream account."), kDashRailX + 24, kDashInfoY + 44, 14, muted, false);
+    gfx_.drawTextSize(controlText(tr("Press + to open Settings and add an M3U playlist or Xtream account."), '+'), kDashRailX + 24, kDashInfoY + 44, 14, muted, false);
   }
 }
 
@@ -7135,10 +7136,10 @@ void App::renderDashboardGraphic() {
     } else if (state_.searchQuery.empty()) {
       y = drawWrapped(tr("Search"), x, y, maxW, 18, text, true);
       y = drawWrapped(tr("Find channels, movies and series in this playlist."), x, y + 4, maxW, 14, muted, false);
-      drawWrapped(tr("Press A to type a search."), x, y + 10, maxW, 14, textSoft, true);
+      drawWrapped(controlText(tr("Press A to type a search."), 'A'), x, y + 10, maxW, 14, textSoft, true);
     } else {
       y = drawWrapped(std::string(tr("No results for ")) + "\"" + state_.searchQuery + "\"", x, y, maxW, 18, text, true);
-      drawWrapped(tr("Press A to search again."), x, y + 6, maxW, 14, textSoft, true);
+      drawWrapped(controlText(tr("Press A to search again."), 'A'), x, y + 6, maxW, 14, textSoft, true);
     }
   }
 
@@ -7368,7 +7369,7 @@ void App::renderDashboardGraphic() {
 
   if (itemCount == 0 && !(selectedTypeIsSearch() && categoryTotal == 0)) {
     gfx_.drawTextSize(usingNodeTree() ? tr("Select a folder or item") : tr("Select a category"), kDashChanX + 40, kDashBodyY + 190, 20, textSoft, true);
-    gfx_.drawTextSize(tr("Press A to open it"), kDashChanX + 40, kDashBodyY + 222, 15, muted, false);
+    gfx_.drawTextSize(controlText(tr("Press A to open it"), 'A'), kDashChanX + 40, kDashBodyY + 222, 15, muted, false);
   }
 
   const bool itemListLoading = (state_.channelListLoading && (usingNodeTree() || channelPanelLoading)) || state_.searchLoading;
@@ -7639,9 +7640,10 @@ void App::renderPlayerGraphic() {
         true
       );
 
+      const std::string returnHint = controlText(tr("Touch BACK or press B to return"), 'B');
       gfx_.drawText(
-        tr("Touch BACK or press B to return"),
-        boxX + 164,
+        returnHint,
+        boxX + (boxW - gfx_.textWidth(returnHint, 1)) / 2,
         boxY + 104,
         1,
         rgb(203, 213, 225),
@@ -7685,8 +7687,8 @@ void App::renderPlayerGraphic() {
       }
       const std::string hint = streamProbeAttempt_ > 1
         ? tr("No answer yet, retrying (attempt ") + std::to_string(streamProbeAttempt_) + tr(" of ") +
-            std::to_string(kStreamProbeMaxAttempts) + tr(")  |  B: cancel")
-        : (streamProbeRetryAtMs_ > 0 ? tr("No answer, retrying...  |  B: cancel") : tr("B: cancel"));
+            std::to_string(kStreamProbeMaxAttempts) + controlText(tr(")  |  B: cancel"), 'B')
+        : (streamProbeRetryAtMs_ > 0 ? controlText(tr("No answer, retrying...  |  B: cancel"), 'B') : controlText(tr("B: cancel"), 'B'));
       drawCentered(hint, boxY + 164, rgb(203, 213, 225));
     }
   }
@@ -7844,7 +7846,7 @@ void App::renderPlayerGraphic() {
         ++lineIndex;
       }
 
-      controls = tr("Press any button to keep watching    B BACK");
+      controls = controlText(tr("Press any button to keep watching    B BACK"), 'B');
     }
 
     gfx_.drawTextRight(
@@ -7961,7 +7963,7 @@ void App::renderParentalGraphic() {
 
   renderFooterHints(
     {{"A", tr("Change state")}, {"X", tr("Change PIN")}, {"LR", tr("Type")}, {"B", tr("Back")}},
-    tr("A cycles: Visible -> Hidden -> Locked")
+    controlText(tr("A cycles: Visible -> Hidden -> Locked"), 'A')
   );
 }
 
@@ -8037,12 +8039,14 @@ void App::renderSettingsShell(int activeSection, bool sectionListFocused) {
 }
 
 // Controller hints, right-aligned in the footer: {glyph, label}. Glyph "A"/"B"/"X"/"Y" draws a
-// Switch-style button; "LR" draws the left/right D-pad icon.
+// Switch-style button; "LR" draws the left/right D-pad icon and "LRS" the two skip buttons.
+// With a single Joy-Con they show the buttons that side has (see ControllerMapper).
 void App::renderFooterHints(const std::vector<std::pair<std::string, std::string>> &hints, const std::string &leftNote, int footerY) {
   if (footerY < 0) footerY = kSettingsFooterY;
   if (!leftNote.empty()) {
     gfx_.drawTextSize(leftNote, kSettingsNavX, footerY + 27, 15, kSetMuted, false);
   }
+  const ControllerSide side = controllerSide();
   int x = kSettingsInnerRight + 30;
   for (auto it = hints.rbegin(); it != hints.rend(); ++it) {
     const int labelW = gfx_.textWidthSize(it->second, 16, true);
@@ -8051,19 +8055,34 @@ void App::renderFooterHints(const std::vector<std::pair<std::string, std::string
     x -= 9 + 30;
     const int cy = footerY + 38;
     if (it->first == "LRS") {
-      // Shoulder buttons: two small pills.
-      x -= 26;
-      gfx_.fillRoundRect(x, cy - 12, 24, 24, 7, kSetText);
-      gfx_.drawTextSize("L", x + 7, cy - 10, 14, rgb(6, 10, 20), true);
-      gfx_.fillRoundRect(x + 30, cy - 12, 24, 24, 7, kSetText);
-      gfx_.drawTextSize("R", x + 37, cy - 10, 14, rgb(6, 10, 20), true);
+      // Shoulder buttons, back then forward: two small pills.
+      const char *pills[2] = {side == ControllerSide::RightOnly ? "ZR" : "L", side == ControllerSide::LeftOnly ? "ZL" : "R"};
+      const int pillW[2] = {side == ControllerSide::RightOnly ? 32 : 24, side == ControllerSide::LeftOnly ? 32 : 24};
+      x -= pillW[0] + 6 + pillW[1] - 28;
+      for (int i = 0, pillX = x; i < 2; pillX += pillW[i] + 6, ++i) {
+        gfx_.fillRoundRect(pillX, cy - 12, pillW[i], 24, 7, kSetText);
+        gfx_.drawTextSize(pills[i], pillX + (pillW[i] - gfx_.textWidthSize(pills[i], 14, true)) / 2, cy - 10, 14, rgb(6, 10, 20), true);
+      }
     } else if (it->first == "LR") {
       gfx_.fillRoundRect(x, cy - 15, 30, 30, 8, rgb(26, 36, 64));
       gfx_.drawIcon("arrows-horizontal", x + 5, cy - 10, 20, kSetText);
     } else {
       gfx_.fillCircle(x + 15, cy, 15, kSetText);
-      const int glyphW = gfx_.textWidthSize(it->first, 15, true);
-      gfx_.drawTextSize(it->first, x + 15 - glyphW / 2, cy - 11, 15, rgb(6, 10, 20), true);
+      const char *arrow = nullptr;
+      std::string glyph = it->first;
+      if (side == ControllerSide::LeftOnly) {
+        if (glyph == "A") arrow = "chevron-left";
+        else if (glyph == "B") arrow = "chevron-down";
+        else if (glyph == "X") arrow = "chevron-up";
+        else if (glyph == "Y") arrow = "chevron-right";
+        else if (glyph == "+") glyph = "-";
+      }
+      if (arrow) {
+        gfx_.drawIcon(arrow, x + 5, cy - 10, 20, rgb(6, 10, 20));
+      } else {
+        const int glyphW = gfx_.textWidthSize(glyph, 15, true);
+        gfx_.drawTextSize(glyph, x + 15 - glyphW / 2, cy - 11, 15, rgb(6, 10, 20), true);
+      }
     }
     x -= 28;
   }
@@ -8092,7 +8111,7 @@ void App::renderSettingsGraphic() {
   };
   auto optionView = [&](int option) -> OptionView {
     switch (option) {
-      case 0: return {"clock", tr("Time offset"), tr("Per playlist. L/R changes by 1 hour."), formatEpgOffsetMinutes(epgOffset), false};
+      case 0: return {"clock", tr("Time offset"), skipControlText(tr("Per playlist. L/R changes by 1 hour.")), formatEpgOffsetMinutes(epgOffset), false};
       case 1: return {"moon", tr("Keep awake while playing"), tr("Prevents the console from sleeping while something plays."),
         playbackSleepBehaviorLabel(state_.config.playbackSleepBehavior), false};
       case 2: return {"clock", tr("Docked sleep timer"), tr("Stops playback after the chosen time. Any button resets it."),
@@ -8119,7 +8138,7 @@ void App::renderSettingsGraphic() {
           : tr("Opens the best quality the connection allows and keeps it."),
         state_.config.dynamicStreaming ? tr("On") : tr("Off"), false};
       case 10: return {"clock", tr("Audio sync"),
-        tr("Speech after the lips: raise. Before the lips: lower. Y resets."),
+        controlText(tr("Speech after the lips: raise. Before the lips: lower. Y resets."), 'Y'),
         formatAudioDelay(state_.config.audioDelayMs), false};
       case kOptionAddM3u: return {"plus", tr("Add M3U playlist"), tr("Type or paste an M3U link with the Switch keyboard."), "", true};
       case kOptionAddXtream: return {"plus", tr("Add Xtream account"), tr("Server, username and password from your provider."), "", true};
@@ -8133,7 +8152,7 @@ void App::renderSettingsGraphic() {
             const bool deletePending = state_.pendingDeletePlaylist == static_cast<int>(index) &&
               nowMs() - state_.pendingDeleteAtMs <= kDeleteConfirmMs;
             return {"playlist", item.name,
-              deletePending ? tr("Press X again to delete this playlist.") : kind,
+              deletePending ? controlText(tr("Press X again to delete this playlist."), 'X') : kind,
               active ? tr("Active") : "", false};
           }
         }

@@ -1,4 +1,5 @@
 #include "nstv/platform.hpp"
+#include "nstv/controller_map.hpp"
 #include <sys/stat.h>
 #include <chrono>
 #include <cstdio>
@@ -32,12 +33,17 @@ static bool touchActive = false;
 static u32 touchFingerId = 0;
 static int touchX = 0;
 static int touchY = 0;
+static ControllerMapper controllerMapper;
+static ControllerSide currentControllerSide = ControllerSide::Both;
 #endif
 
 void platformInit() {
 #ifdef __SWITCH__
   padConfigureInput(1, HidNpadStyleSet_NpadStandard);
   padInitializeDefault(&pad);
+  // One Joy-Con on the console's rail is enough for handheld mode (the default asks for both),
+  // so a single side also works when attached.
+  hidSetNpadHandheldActivationMode(HidNpadHandheldActivationMode_Single);
   hidInitializeTouchScreen();
   // Default socket config (3 BSD sessions). Raising it to 8 coincided with stream connections
   // timing out on device while other devices on the same network played them fine; reverted.
@@ -180,6 +186,47 @@ bool unixTimeFromLocal(int year, int month, int day, int hour, int minute, int s
   return out != static_cast<std::time_t>(-1);
 }
 
+#ifdef __SWITCH__
+static PadSnapshot readPad() {
+  static constexpr struct { u64 hid; std::uint32_t pad; } kButtons[] = {
+    {HidNpadButton_A, PadBit::A}, {HidNpadButton_B, PadBit::B}, {HidNpadButton_X, PadBit::X}, {HidNpadButton_Y, PadBit::Y},
+    {HidNpadButton_L, PadBit::L}, {HidNpadButton_R, PadBit::R}, {HidNpadButton_ZL, PadBit::ZL}, {HidNpadButton_ZR, PadBit::ZR},
+    {HidNpadButton_Plus, PadBit::Plus}, {HidNpadButton_Minus, PadBit::Minus},
+    {HidNpadButton_Up, PadBit::Up}, {HidNpadButton_Down, PadBit::Down},
+    {HidNpadButton_Left, PadBit::Left}, {HidNpadButton_Right, PadBit::Right},
+  };
+
+  PadSnapshot out;
+  const u64 held = padGetButtons(&pad);
+  for (const auto &button : kButtons) {
+    if (held & button.hid) out.held |= button.pad;
+  }
+  const HidAnalogStickState left = padGetStickPos(&pad, 0);
+  const HidAnalogStickState right = padGetStickPos(&pad, 1);
+  out.leftStick = {left.x, left.y};
+  out.rightStick = {right.x, right.y};
+
+  // A lone Joy-Con may show up as the single style or as a pair (or handheld) with one half
+  // missing, hence both checks. A Pro Controller always has everything.
+  const u32 styles = padGetStyleSet(&pad);
+  const u32 attributes = padGetAttributes(&pad);
+  const bool hasLeft = (attributes & HidNpadAttribute_IsLeftConnected) || (styles & HidNpadStyleTag_NpadJoyLeft);
+  const bool hasRight = (attributes & HidNpadAttribute_IsRightConnected) || (styles & HidNpadStyleTag_NpadJoyRight);
+  if (!(styles & HidNpadStyleTag_NpadFullKey) && hasLeft != hasRight) {
+    out.side = hasLeft ? ControllerSide::LeftOnly : ControllerSide::RightOnly;
+  }
+  return out;
+}
+#endif
+
+ControllerSide controllerSide() {
+#ifdef __SWITCH__
+  return currentControllerSide;
+#else
+  return ControllerSide::Both;
+#endif
+}
+
 InputEvent pollInput() {
 #ifdef __SWITCH__
   if (!appletMainLoop()) {
@@ -187,47 +234,10 @@ InputEvent pollInput() {
   }
 
   padUpdate(&pad);
-  u64 down = padGetButtonsDown(&pad);
-
-  // Hold-to-repeat for the D-pad, like a TV remote: a held direction fires again after
-  // kRepeatDelayMs and then every kRepeatIntervalMs until released.
-  constexpr u64 kRepeatDelayMs = 350;
-  constexpr u64 kRepeatIntervalMs = 90;
-  static u64 repeatBit = 0;
-  static Button repeatButton = Button::None;
-  static u64 repeatNextMs = 0;
-  const u64 nowTickMs = armTicksToNs(armGetSystemTick()) / 1000000ULL;
-  auto pressDirection = [&](u64 bit, Button button) -> InputEvent {
-    repeatBit = bit;
-    repeatButton = button;
-    repeatNextMs = nowTickMs + kRepeatDelayMs;
-    return {InputType::Button, button};
-  };
-
-  if (down & HidNpadButton_Up) return pressDirection(HidNpadButton_Up, Button::Up);
-  if (down & HidNpadButton_Down) return pressDirection(HidNpadButton_Down, Button::Down);
-  if (down & HidNpadButton_Left) return pressDirection(HidNpadButton_Left, Button::Left);
-  if (down & HidNpadButton_Right) return pressDirection(HidNpadButton_Right, Button::Right);
-  if (down & HidNpadButton_A) return {InputType::Button, Button::Select};
-  if (down & HidNpadButton_B) return {InputType::Button, Button::Back};
-  if (down & HidNpadButton_L) return {InputType::Button, Button::ShoulderLeft};
-  if (down & HidNpadButton_R) return {InputType::Button, Button::ShoulderRight};
-  if (down & HidNpadButton_X) return {InputType::Button, Button::Favorite};
-  if (down & HidNpadButton_Y) return {InputType::Button, Button::FavoriteToggle};
-  if (down & HidNpadButton_Plus) return {InputType::Button, Button::Menu};
-  if (down & HidNpadButton_Minus) return {InputType::Button, Button::Quit};
-
-  if (repeatBit != 0) {
-    if (padGetButtons(&pad) & repeatBit) {
-      if (nowTickMs >= repeatNextMs) {
-        repeatNextMs = nowTickMs + kRepeatIntervalMs;
-        return {InputType::Button, repeatButton};
-      }
-    } else {
-      repeatBit = 0;
-      repeatButton = Button::None;
-    }
-  }
+  const PadSnapshot snapshot = readPad();
+  currentControllerSide = snapshot.side;
+  const Button button = controllerMapper.update(snapshot, armTicksToNs(armGetSystemTick()) / 1000000ULL);
+  if (button != Button::None) return {InputType::Button, button};
 
   HidTouchScreenState state{};
   const bool hasTouch = hidGetTouchScreenStates(&state, 1) > 0 && state.count > 0;

@@ -99,7 +99,7 @@ manifest.
 
 | Control | Action |
 | --- | --- |
-| D-pad | Move between columns and items |
+| D-pad or either analog stick | Move between columns and items |
 | `A` | Open a root/folder, load a category, or play the selected item |
 | `B` | Return to the previous column or folder |
 | `X` | Switch the item panel between list and grid view |
@@ -114,8 +114,23 @@ manifest.
 | --- | --- |
 | `A` | Show controls, then pause or resume |
 | `B` | Stop playback and return to the dashboard |
-| D-pad left/right | Seek backward/forward 10 seconds in VOD |
+| D-pad or stick left/right | Seek backward/forward 10 seconds in VOD |
 | `L` / `R` | Seek backward/forward 30 seconds in VOD |
+
+#### One Joy-Con
+
+A single Joy-Con, held upright, is enough. On-screen hints follow the connected side, and the
+normal controls return as soon as the other Joy-Con connects.
+
+| Action | Right only | Left only (mirrored) |
+| --- | --- | --- |
+| Navigate | Stick | Stick |
+| Open / select | `A` | Left arrow |
+| Back | `B` | Down arrow |
+| List/grid | `X` | Up arrow |
+| Favorite | `Y` | Right arrow |
+| Playlists | `+` | `-` |
+| Skip backward / forward | `ZR` / `R` | `L` / `ZL` |
 
 The first playback command wakes a hidden overlay without accidentally applying
 the command. Press the command again while the overlay is visible. `B` remains
