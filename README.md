@@ -117,6 +117,10 @@ manifest.
 | D-pad or stick left/right | Seek backward/forward 10 seconds in VOD |
 | `L` / `R` | Seek backward/forward 30 seconds in VOD |
 
+The first playback command wakes a hidden overlay without accidentally applying
+the command. Press the command again while the overlay is visible. `B` remains
+the immediate controller exit.
+
 #### One Joy-Con
 
 A single Joy-Con, held upright, is enough. On-screen hints follow the connected side, and the
@@ -131,10 +135,6 @@ normal controls return as soon as the other Joy-Con connects.
 | Favorite | `Y` | Right arrow |
 | Playlists | `+` | `-` |
 | Skip backward / forward | `ZR` / `R` | `L` / `ZL` |
-
-The first playback command wakes a hidden overlay without accidentally applying
-the command. Press the command again while the overlay is visible. `B` remains
-the immediate controller exit.
 
 ### Touchscreen controls
 
