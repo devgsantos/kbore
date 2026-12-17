@@ -119,7 +119,78 @@ static int transferCallback(
   return 0;
 }
 
+struct SinkContext {
+  const HttpBodySink *sink = nullptr;
+  WriteContext report;
+  std::size_t received = 0;
+};
+
+static size_t sinkCallback(char *ptr, size_t size, size_t nmemb, void *userdata) {
+  auto *ctx = static_cast<SinkContext *>(userdata);
+  const std::size_t bytes = size * nmemb;
+  if (!(*ctx->sink)(ptr, bytes)) {
+    return 0;  // libcurl stops with CURLE_WRITE_ERROR
+  }
+  ctx->received += bytes;
+  reportProgress(ctx->report, ctx->received);
+  return bytes;
+}
+
 } // namespace
+
+HttpResponse HttpClient::get(const std::string &url, const HttpGetOptions &options, const HttpBodySink &sink) const {
+  HttpResponse result;
+
+  CURL *curl = curl_easy_init();
+  if (!curl) {
+    result.error = "Failed to initialize curl";
+    return result;
+  }
+
+  SinkContext context;
+  context.sink = &sink;
+  context.report.progress = options.progress;
+
+  struct curl_slist *headerList = curl_slist_append(nullptr, "Accept: application/json, text/plain, */*");
+  curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+  curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headerList);
+  if (!options.userAgent.empty()) curl_easy_setopt(curl, CURLOPT_USERAGENT, options.userAgent.c_str());
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, sinkCallback);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &context);
+  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+  curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+  curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, options.connectTimeoutSeconds);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT, options.timeoutSeconds);
+  curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 128L);
+  curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, options.stallSeconds);
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+
+  const CURLcode code = curl_easy_perform(curl);
+  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &result.status);
+  curl_easy_getinfo(curl, CURLINFO_TOTAL_TIME, &result.totalTimeSeconds);
+  result.downloadedBytes = static_cast<double>(context.received);
+  if (code != CURLE_OK) {
+    result.error = curl_easy_strerror(code);
+  }
+
+  const std::string action = url.find("action=") == std::string::npos
+    ? ""
+    : url.substr(url.find("action="), url.find('&', url.find("action=")) - url.find("action="));
+  std::printf(
+    "[KBORE][HTTP] GET status=%ld bytes=%zu time=%.2fs error=%s url=%s %s\n",
+    result.status,
+    context.received,
+    result.totalTimeSeconds,
+    result.error.empty() ? "none" : result.error.c_str(),
+    url.substr(0, url.find('?')).c_str(),
+    action.c_str()
+  );
+
+  curl_slist_free_all(headerList);
+  curl_easy_cleanup(curl);
+  return result;
+}
 
 HttpResponse HttpClient::postJson(
   const std::string &url,

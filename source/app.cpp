@@ -1,6 +1,7 @@
 #include "nstv/app.hpp"
 #include "nstv/i18n.hpp"
 #include "nstv/log.hpp"
+#include "nstv/xtream_direct_client.hpp"
 #include <algorithm>
 #include <set>
 #include <cctype>
@@ -3438,6 +3439,7 @@ void App::updatePlaylistLoad() {
   }
 
   state_.manifest = std::move(manifest);
+  nodeChildrenLoaded_.clear();  // The new tree has no folder items yet.
   state_.hasManifest = true;
   state_.screen = ScreenId::Dashboard;
   state_.focus = FocusColumn::Types;
@@ -3647,6 +3649,14 @@ void App::deletePlaylist(int index) {
   }
 
   saveConfig(state_.config);
+
+  const std::string removedSource = removed.sourceUrl();
+  if (removed.provider == Provider::Xtream &&
+      std::none_of(state_.config.playlists.begin(), state_.config.playlists.end(), [&](const PlaylistConfig &other) {
+        return other.sourceUrl() == removedSource;
+      })) {
+    XtreamDirectClient::removeStoredCatalog(removedSource);
+  }
 
   if (state_.config.playlists.empty()) {
     state_.hasManifest = false;
@@ -5670,11 +5680,19 @@ void App::nodeLoadWorkerLoop() {
     NodeChildrenPage page;
     bool hasMore = false;
     try {
-      result.fromCache = loadNodeChildrenPage(job.playlistId, job.nodeId, job.nextPage, page);
+      // Xtream categories come from the stored catalog, which each playlist refresh renews; a page
+      // cached by an older version is only used when the category is not stored and cannot be read.
+      const bool fromCatalog = job.provider == Provider::Xtream && XtreamDirectClient::isCategoryNodeId(job.nodeId);
+      result.fromCache = !fromCatalog && loadNodeChildrenPage(job.playlistId, job.nodeId, job.nextPage, page);
       if (!result.fromCache) {
         ParserApiClient api(job.config);
-        page = api.loadNodeChildren(job.sourceUrl, job.provider, job.type, job.nodeId, job.nextPage, kPageSize);
-        saveNodeChildrenPage(job.playlistId, job.nodeId, page);
+        try {
+          page = api.loadNodeChildren(job.sourceUrl, job.provider, job.type, job.nodeId, job.nextPage, kPageSize);
+          if (!fromCatalog) saveNodeChildrenPage(job.playlistId, job.nodeId, page);
+        } catch (const std::exception &) {
+          if (!fromCatalog || !loadNodeChildrenPage(job.playlistId, job.nodeId, job.nextPage, page)) throw;
+          result.fromCache = true;
+        }
       }
       const int totalPages = std::max(1, page.totalPages);
       hasMore = page.hasNextPage && job.nextPage < totalPages && job.nextPage < kMaxPages;
@@ -5732,6 +5750,12 @@ void App::drainFinishedNodeLoads() {
     if (!node) {
       finishLoadingIndicator();
       if (nodeLoadReplayKey_ == loadedKey) nodeLoadReplayKey_.clear();
+      continue;
+    }
+
+    if (!firstPage && !nodeChildrenLoaded_.count(loadedKey)) {
+      // The playlist was reloaded while this folder was paging: its first page is not in this tree.
+      finishLoadingIndicator();
       continue;
     }
 
