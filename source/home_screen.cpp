@@ -1,4 +1,4 @@
-// The Home: rows of favorites shown beside the rail when its first entry is selected.
+// The Home: rows of favorites and recently added titles shown beside the rail when its first entry is selected.
 #include "nstv/app.hpp"
 #include "nstv/dashboard_layout.hpp"
 #include "nstv/i18n.hpp"
@@ -48,10 +48,12 @@ bool isSeriesFolder(const MediaNode &node) { return node.hasChildren && node.url
 } // namespace
 
 bool App::selectedTypeIsHome() const {
-  return state_.hasManifest && state_.selectedType == 0;
+  return state_.hasManifest && state_.selectedType == 0 && !home_.browsing;
 }
 
 void App::goHome() {
+  home_.browsing = false;
+  home_.returnType = -1;
   state_.selectedType = 0;
   state_.nodePath.clear();
   state_.selectedCategory = 0;
@@ -80,12 +82,18 @@ void App::refreshHomeRows() {
   const bool hadRow = home_.row < static_cast<int>(home_.rows.size());
   const HomeRowKind previous = hadRow ? home_.rows[static_cast<std::size_t>(home_.row)].kind : HomeRowKind::FavoriteChannels;
 
+  auto allowed = [this](std::vector<MediaNode> nodes) {
+    nodes.erase(std::remove_if(nodes.begin(), nodes.end(), [this](const MediaNode &node) {
+      return isParentalBlockedOnHome(node);
+    }), nodes.end());
+    return nodes;
+  };
   std::vector<MediaNode> favorites;
-  for (const Channel &channel : state_.favoriteChannels) {
-    MediaNode node = favoriteNodeForChannel(channel);
-    if (!isParentalBlockedFavorite(node)) favorites.push_back(std::move(node));
+  for (const Channel &channel : state_.favoriteChannels) favorites.push_back(favoriteNodeForChannel(channel));
+  home_.rows = buildHomeRows(allowed(std::move(favorites)), allowed(state_.recentMovies), allowed(state_.recentSeries));
+  for (HomeRow &row : home_.rows) {
+    for (const MediaNode &node : row.tiles) row.favorite.push_back(!isRecentRow(row.kind) || isFavoriteNode(node));
   }
-  home_.rows = buildHomeRows(favorites);
   home_.captions.clear();
 
   const int count = static_cast<int>(home_.rows.size());
@@ -104,7 +112,7 @@ void App::refreshHomeRows() {
 
 // Favorites lose their place in the playlist tree, so the category is recovered from what was saved
 // with them. Locked categories count as blocked too: the Home is open to everyone.
-bool App::isParentalBlockedFavorite(const MediaNode &node) const {
+bool App::isParentalBlockedOnHome(const MediaNode &node) const {
   if (state_.config.parentalRules.empty()) return false;
 
   const StreamType type = streamTypeFromString(node.type);
@@ -236,16 +244,64 @@ void App::openHomeTile() {
     return;
   }
 
-  // "See all" and series shows continue in the Favorites section; B there returns to the Home.
   const HomeRowKind kind = row->kind;
-  const std::string seriesId = selected ? selected->id : std::string();
-  state_.selectedType = favoritesTypeIndex();
+  if (selected && usingNodeTree()) {
+    // Shown in the columns under a tree of its own: a recent series may not be loaded in the
+    // playlist's tree, and the rail stays on the Home.
+    MediaNode folder;
+    folder.id = "__home_row__";
+    folder.title = homeRowTitle(kind);
+    folder.name = folder.title;
+    folder.type = toString(StreamType::Series);
+    folder.kind = "folder";
+    folder.hasChildren = true;
+    for (const MediaNode &node : row->tiles) {
+      if (!isSeriesFolder(node)) continue;
+      if (node.id == selected->id) state_.selectedChannel = static_cast<int>(folder.children.size());
+      folder.children.push_back(node);
+    }
+    folder.childCount = static_cast<int>(folder.children.size());
+    folder.totalItems = folder.childCount;
+
+    home_.root = MediaNode{};
+    home_.root.id = "__home_root__";
+    home_.root.title = "Home";
+    home_.root.name = "Home";
+    home_.root.type = toString(StreamType::Home);
+    home_.root.kind = "folder";
+    home_.root.hasChildren = true;
+    home_.root.childCount = 1;
+    home_.root.children.push_back(std::move(folder));
+    home_.browsing = true;
+    filteredChildrenCache_ = {};
+    state_.nodePath.clear();
+    state_.selectedCategory = 0;
+    state_.focus = FocusColumn::Channels;
+    handleDashboard(Button::Select);  // loads the episodes and enters
+    return;
+  }
+
+  // "See all": the section that lists the row in full; B there returns to the Home.
   state_.nodePath.clear();
   state_.selectedCategory = 0;
   resetLoadedChannels();
-  state_.focus = FocusColumn::Channels;
-  home_.returnFromFavorites = true;
+  if (isRecentRow(kind)) {
+    const StreamType type = kind == HomeRowKind::RecentMovies ? StreamType::Movies : StreamType::Series;
+    const std::vector<TypeGroup> types = visibleTypes();
+    for (int i = firstContentTypeIndex(); i < static_cast<int>(types.size()); ++i) {
+      if (types[static_cast<std::size_t>(i)].id != type) continue;
+      state_.selectedType = i;
+      state_.focus = FocusColumn::Categories;
+      home_.returnType = i;
+      normalizeIndexes();
+      return;
+    }
+    return;
+  }
 
+  state_.selectedType = favoritesTypeIndex();
+  state_.focus = FocusColumn::Channels;
+  home_.returnType = state_.selectedType;
   if (!usingNodeTree()) {
     loadCategory(false);
     return;
@@ -263,30 +319,23 @@ void App::openHomeTile() {
     ++matches;
   }
   if (matches > 1) state_.selectedCategory = 0;  // live and radio together: "All Favorites"
-
-  if (seriesId.empty()) {
-    normalizeIndexes();
-    loadVisibleEpgForChannelList();
-    loadSelectedEpg(false, false);
-    return;
-  }
-  const std::vector<const MediaNode *> items = previewNodeChildren();
-  for (int i = 0; i < static_cast<int>(items.size()); ++i) {
-    if (items[static_cast<std::size_t>(i)]->id == seriesId) {
-      state_.selectedChannel = i;
-      handleDashboard(Button::Select);  // loads the episodes and enters, like from Favorites
-      return;
-    }
-  }
+  normalizeIndexes();
+  loadVisibleEpgForChannelList();
+  loadSelectedEpg(false, false);
 }
 
 // B in what was opened from the Home (a "See all" list or a series) goes back to the Home.
 bool App::returnToHomeOnBack() {
-  if (!home_.returnFromFavorites || !selectedTypeIsFavorites()) return false;
   const std::size_t depth = state_.nodePath.size();
-  if (depth > 2 || (depth == 2 && state_.focus != FocusColumn::Categories)) return false;
-  goHome();
-  return true;
+  bool back = false;
+  if (home_.browsing) {
+    // The series' episodes are two levels in (row, series); less means it is still loading.
+    back = depth < 2 || (depth == 2 && state_.focus == FocusColumn::Categories);
+  } else if (home_.returnType >= 0 && home_.returnType == state_.selectedType) {
+    back = depth == 0 && (selectedTypeIsFavorites() || state_.focus == FocusColumn::Categories);
+  }
+  if (back) goHome();
+  return back;
 }
 
 // ---- Touch -------------------------------------------------------------------------------------
@@ -437,6 +486,10 @@ void App::renderHome() {
         } else {
           drawLogoOrFallback(channelFromNode(node), x, tileY, w, h);
         }
+        if (isRecentRow(row.kind) && row.favorite[static_cast<std::size_t>(i)]) {
+          gfx_.fillCircle(x + w - 17, tileY + 17, 12, rgba(6, 10, 20, 190));
+          gfx_.drawIcon("heart-filled", x + w - 25, tileY + 9, 16, rgb(244, 114, 182));
+        }
         gfx_.drawTextSize(homeCaption(node.title, w), x, tileY + h + 6, 13, focused ? kSetText : kSetSoft, false);
       }
       if (focused) gfx_.strokeRoundRect(x - 2, tileY - 2, w + 4, h + 4, kTileRadius + 2, kSetAccent, 3);
@@ -454,7 +507,11 @@ std::vector<std::pair<std::string, std::string>> App::homeHints() const {
   std::vector<std::pair<std::string, std::string>> hints = {
     {"A", node && !isSeriesFolder(*node) ? tr("Watch") : tr("Open")}
   };
-  if (node) hints.push_back({"Y", tr("Remove favorite")});
+  if (node) {
+    const HomeRow *row = selectedHomeRow();
+    const bool favorite = row->favorite[static_cast<std::size_t>(home_.tile[static_cast<std::size_t>(row->kind)])];
+    hints.push_back({"Y", favorite ? tr("Remove favorite") : tr("Favorite")});
+  }
   hints.push_back({"LRS", tr("Skip 10")});
   hints.push_back({"+", tr("Settings")});
   hints.push_back({"B", tr("Back")});

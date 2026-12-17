@@ -82,6 +82,10 @@ struct AppState {
   MediaNode favoritesRootNode;
   TypeGroup favoritesTypeGroup;
 
+  // The provider's newest titles, newest first, for the Home (Xtream lists only).
+  std::vector<MediaNode> recentMovies;
+  std::vector<MediaNode> recentSeries;
+
   // Search (node-tree playlists): a virtual root like Favorites, rail index 1.
   std::string searchQuery;           // last submitted query
   MediaNode searchRootNode;          // "All results" + one folder per content type
@@ -222,7 +226,7 @@ private:
     FocusColumn focus = FocusColumn::Channels;
   };
 
-  // The Home (home_screen.cpp): rows of favorites, shown when the rail's first entry is selected.
+  // The Home (home_screen.cpp): rows of favorites and recently added titles, shown when the rail's first entry is selected.
   static constexpr int kHomeDragNone = -2;
   struct HomeView {
     std::vector<HomeRow> rows;
@@ -234,7 +238,9 @@ private:
     std::array<float, kHomeRowKinds> scrollX{};
     int dragRow = kHomeDragNone;  // row a touch drag started on; -1 = between rows
     bool dragHorizontal = false;
-    bool returnFromFavorites = false;  // Favorites was opened from the Home: B goes back to it
+    int returnType = -1;     // rail entry opened by "See all": B there goes back to the Home
+    bool browsing = false;   // a series opened from the Home is shown in the columns, under root
+    MediaNode root;
     std::unordered_map<std::string, std::string> captions;  // titles shortened to the tile width
   };
   HomeView home_;
@@ -243,7 +249,7 @@ private:
   void goHome();
   void selectStartSection();
   void refreshHomeRows();
-  bool isParentalBlockedFavorite(const MediaNode &node) const;
+  bool isParentalBlockedOnHome(const MediaNode &node) const;
   const HomeRow *selectedHomeRow() const;
   const MediaNode *selectedHomeNode() const;
   void loadHomeEpg();
@@ -401,6 +407,7 @@ private:
   std::vector<Category> parentalCategoriesForType(StreamType type) const;
   bool currentNodeChildrenAreItems() const;
   bool ensureNodeChildrenLoaded(MediaNode &node);
+  const MediaNode *findLoadedCopy(const MediaNode &node) const;
   Channel channelFromNode(const MediaNode &node) const;
   bool resolveNodeSelectionForChannel(const Channel &channel, NodeSelection &selection) const;
   void applyNodeSelection(const NodeSelection &selection);
@@ -509,6 +516,7 @@ private:
   NavigationSnapshot nodeLoadSnapshot_;      // context of that A press
   uint64_t nodeLoadReplayInputCount_ = 0;    // inputCount_ at that A press
   uint64_t inputCount_ = 0;                  // every handled button/touch-down
+  std::set<std::string> nodeChildrenEmpty_;  // those of nodeChildrenLoaded_ that had no items
   std::set<std::string> nodeChildrenLoaded_; // manifestId + ":" + nodeId, including empty folders
 
   std::thread searchThread_;
@@ -535,6 +543,8 @@ private:
   bool playlistLoadForceRefresh_ = false;
   PlaylistConfig playlistLoadPlaylist_;
   Manifest playlistLoadManifest_;
+  std::vector<MediaNode> playlistLoadRecentMovies_;
+  std::vector<MediaNode> playlistLoadRecentSeries_;
   std::string playlistLoadMessage_;
   std::string playlistLoadError_;
 

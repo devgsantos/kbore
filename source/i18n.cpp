@@ -35,6 +35,8 @@ const Entry kEntries[] = {
   {"Favorite channels", "Canais favoritos", "Canales favoritos"},
   {"Favorite movies", "Filmes favoritos", "Películas favoritas"},
   {"Favorite series", "Séries favoritas", "Series favoritas"},
+  {"Recently added movies", "Filmes adicionados recentemente", "Películas añadidas recientemente"},
+  {"Recently added series", "Séries adicionadas recentemente", "Series añadidas recientemente"},
   {"See all", "Ver tudo", "Ver todo"},
   {"Remove favorite", "Remover favorito", "Quitar favorito"},
   {"Your favorites show up here", "Seus favoritos aparecem aqui", "Tus favoritos aparecen aquí"},

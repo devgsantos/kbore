@@ -61,14 +61,17 @@ switch.
 
 ### Home
 
-**Home** is the first entry of the left column and where Kboré starts when the
-playlist has favorites. It shows up to three rows: favorite channels (live TV and
-radio), favorite movies and favorite series. Each row ends with **See all**, which
-opens the full list in Favorites; `B` there returns to the Home. Opening a series
-shows its episodes.
+**Home** is the first entry of the left column and where Kboré starts when it has
+something to show. Its rows are favorite channels (live TV and radio), favorite
+movies, favorite series, recently added movies and recently added series. Each row
+ends with **See all**, which opens the full section; `B` there returns to the Home.
+Opening a series shows its episodes.
 
-Favorites from categories hidden or locked in Parental Control are not shown on
-the Home. Without favorites, Kboré starts on the first content type, as before.
+The recently added rows use the date given by the provider, so they need an Xtream
+account: M3U lists carry no dates. They follow the list's refresh interval.
+
+Titles from categories hidden or locked in Parental Control are not shown on the
+Home. With nothing to show there, Kboré starts on the first content type, as before.
 
 ### Dashboard
 

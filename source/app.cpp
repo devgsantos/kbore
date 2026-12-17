@@ -3263,25 +3263,55 @@ void App::startPlaylistLoad(const PlaylistConfig &playlist, bool forceRefresh) {
     };
 
     try {
-      Manifest manifest;
+      // Publishes the result, with the Home's recent rows read here to keep the SD card off the UI thread.
+      auto finish = [&](Manifest loaded) {
+        std::vector<MediaNode> recentMovies;
+        std::vector<MediaNode> recentSeries;
+        if (loaded.provider == Provider::Xtream) {
+          try {
+            const XtreamDirectClient client(loaded.source);
+            recentMovies = client.recentlyAdded("movies");
+            recentSeries = client.recentlyAdded("series");
+          } catch (const std::exception &ex) {
+            std::printf("[KBORE][HOME] recent titles not read: %s\n", ex.what());
+          }
+        }
+        std::lock_guard<std::mutex> lock(playlistLoadMutex_);
+        playlistLoadManifest_ = std::move(loaded);
+        playlistLoadRecentMovies_ = std::move(recentMovies);
+        playlistLoadRecentSeries_ = std::move(recentSeries);
+        playlistLoadSuccess_ = true;
+        playlistLoadDone_ = true;
+        playlistLoadMessage_ = tr("Preparing interface...");
+      };
+      auto finishFromCache = [&]() {
+        Manifest manifest;
+        if (!loadManifestForPlaylist(manifest, playlist.id) || manifest.id != playlist.id ||
+            (manifest.nodes.empty() && manifest.types.empty())) {
+          return false;
+        }
+        manifest.id = playlist.id;
+        manifest.name = playlist.name.empty() ? manifest.name : playlist.name;
+        manifest.source = playlist.sourceUrl().empty() ? manifest.source : playlist.sourceUrl();
+        manifest.provider = playlist.provider;
+        finish(std::move(manifest));
+        return true;
+      };
 
       const bool cacheIsFresh = playlistManifestCacheFresh(playlist.id, config.manifestRefreshHours);
-      if (!forceRefresh && cacheIsFresh) {
+      // Catalogs stored by older versions have no list of recent titles: download them once more.
+      bool upgradeCatalog = false;
+      if (!forceRefresh && cacheIsFresh && playlist.provider == Provider::Xtream) {
+        try {
+          upgradeCatalog = !XtreamDirectClient(playlist.sourceUrl()).hasRecentLists();
+        } catch (const std::exception &) {
+          // Incomplete account data: keep using what is cached.
+        }
+      }
+      if (!forceRefresh && cacheIsFresh && !upgradeCatalog) {
         setStatus(tr("Loading cached manifest..."));
 
-        if (loadManifestForPlaylist(manifest, playlist.id) &&
-            manifest.id == playlist.id &&
-            (!manifest.nodes.empty() || !manifest.types.empty())) {
-          manifest.id = playlist.id;
-          manifest.name = playlist.name.empty() ? manifest.name : playlist.name;
-          manifest.source = playlist.sourceUrl().empty() ? manifest.source : playlist.sourceUrl();
-          manifest.provider = playlist.provider;
-
-          std::lock_guard<std::mutex> lock(playlistLoadMutex_);
-          playlistLoadManifest_ = std::move(manifest);
-          playlistLoadSuccess_ = true;
-          playlistLoadDone_ = true;
-          playlistLoadMessage_ = tr("Preparing interface...");
+        if (finishFromCache()) {
           return;
         }
       } else if (!forceRefresh) {
@@ -3304,7 +3334,15 @@ void App::startPlaylistLoad(const PlaylistConfig &playlist, bool forceRefresh) {
       ManifestLoadResult loadResult;
 
       if (playlist.provider == Provider::Xtream) {
-        loadResult = api.loadXtreamManifestWithCacheText(sourceUrl);
+        try {
+          loadResult = api.loadXtreamManifestWithCacheText(sourceUrl);
+        } catch (const std::exception &ex) {
+          if (!upgradeCatalog) throw;
+          logLinef("[KBORE][XTREAM] catalog upgrade failed, using the stored list: %s", ex.what());
+          XtreamDirectClient(sourceUrl).markRecentLists();
+          if (finishFromCache()) return;
+          throw;
+        }
       } else {
         loadResult = api.loadM3uManifestWithCacheText(sourceUrl);
       }
@@ -3325,12 +3363,7 @@ void App::startPlaylistLoad(const PlaylistConfig &playlist, bool forceRefresh) {
       saveManifestForPlaylist(imported, playlist.id);
 
       setStatus(tr("Preparing interface..."));
-
-      std::lock_guard<std::mutex> lock(playlistLoadMutex_);
-      playlistLoadManifest_ = std::move(imported);
-      playlistLoadSuccess_ = true;
-      playlistLoadDone_ = true;
-      playlistLoadMessage_ = tr("Preparing interface...");
+      finish(std::move(imported));
     } catch (const std::exception &ex) {
       std::lock_guard<std::mutex> lock(playlistLoadMutex_);
       playlistLoadSuccess_ = false;
@@ -3344,6 +3377,8 @@ void App::startPlaylistLoad(const PlaylistConfig &playlist, bool forceRefresh) {
 void App::updatePlaylistLoad() {
   PlaylistConfig playlist;
   Manifest manifest;
+  std::vector<MediaNode> recentMovies;
+  std::vector<MediaNode> recentSeries;
   std::string message;
   std::string error;
   bool active = false;
@@ -3372,6 +3407,8 @@ void App::updatePlaylistLoad() {
         Move it once, then reset the worker state below.
       */
       manifest = std::move(playlistLoadManifest_);
+      recentMovies = std::move(playlistLoadRecentMovies_);
+      recentSeries = std::move(playlistLoadRecentSeries_);
     }
   }
 
@@ -3414,6 +3451,9 @@ void App::updatePlaylistLoad() {
   }
 
   state_.manifest = std::move(manifest);
+  state_.recentMovies = std::move(recentMovies);
+  state_.recentSeries = std::move(recentSeries);
+  nodeChildrenEmpty_.clear();
   nodeChildrenLoaded_.clear();  // The new tree has no folder items yet.
   state_.hasManifest = true;
   state_.screen = ScreenId::Dashboard;
@@ -5103,6 +5143,10 @@ const MediaNode *App::selectedRootNode() const {
     return nullptr;
   }
 
+  if (home_.browsing && state_.selectedType == 0) {
+    return &home_.root;
+  }
+
   // Rail: Home (no tree), Search, Favorites, then the playlist roots that are not hidden.
   if (selectedTypeIsHome()) {
     return nullptr;
@@ -5132,6 +5176,10 @@ const MediaNode *App::selectedRootNode() const {
 MediaNode *App::selectedRootNode() {
   if (!usingNodeTree()) {
     return nullptr;
+  }
+
+  if (home_.browsing && state_.selectedType == 0) {
+    return &home_.root;
   }
 
   // Rail: Home (no tree), Search, Favorites, then the playlist roots that are not hidden.
@@ -5528,14 +5576,39 @@ std::vector<Category> App::parentalCategoriesForType(StreamType type) const {
   return categories;
 }
 
+// The same folder can be in the playlist's tree, Favorites, Search and the Home, each with its own
+// children: one that has them loaded.
+const MediaNode *App::findLoadedCopy(const MediaNode &node) const {
+  std::vector<const MediaNode *> stack = {&home_.root, &state_.searchRootNode, &state_.favoritesRootNode};
+  for (const MediaNode &root : state_.manifest.nodes) stack.push_back(&root);
+  while (!stack.empty()) {
+    const MediaNode *current = stack.back();
+    stack.pop_back();
+    if (current != &node && current->id == node.id && !current->children.empty()) return current;
+    for (const MediaNode &child : current->children) stack.push_back(&child);
+  }
+  return nullptr;
+}
+
 // Returns true when the folder's children are already available. Otherwise starts loading them on
 // the node-load worker and returns false right away, so the UI never freezes while pages download.
 // When the first page arrives, drainFinishedNodeLoads() replays the A press if the user is still on
 // the same item; later pages are appended in the background.
 bool App::ensureNodeChildrenLoaded(MediaNode &node) {
   const std::string loadedKey = state_.manifest.id + ":" + node.id;
-  if (!node.children.empty() || nodeChildrenLoaded_.count(loadedKey)) {
+  if (!node.children.empty()) {
     return true;
+  }
+  if (nodeChildrenLoaded_.count(loadedKey)) {
+    if (nodeChildrenEmpty_.count(loadedKey)) {
+      return true;
+    }
+    if (const MediaNode *copy = findLoadedCopy(node)) {
+      node.children = copy->children;
+      node.childCount = static_cast<int>(node.children.size());
+      return true;
+    }
+    // Loaded into a copy that is gone (an old search or Home visit): load it again.
   }
 
   if (!nodeCanHaveChildren(node)) {
@@ -5607,6 +5680,7 @@ MediaNode *App::findNodeById(const std::string &nodeId) {
 
   // Otherwise search the playlist tree first (popped first from the stack), then Favorites.
   std::vector<MediaNode *> stack;
+  if (home_.browsing) stack.push_back(&home_.root);
   stack.push_back(&state_.searchRootNode);
   stack.push_back(&state_.favoritesRootNode);
   for (auto it = state_.manifest.nodes.rbegin(); it != state_.manifest.nodes.rend(); ++it) {
@@ -5769,6 +5843,8 @@ void App::drainFinishedNodeLoads() {
 
     if (firstPage) {
       nodeChildrenLoaded_.insert(loadedKey);
+      if (node->children.empty()) nodeChildrenEmpty_.insert(loadedKey);
+      else nodeChildrenEmpty_.erase(loadedKey);
       finishLoadingIndicator();
       // Replay the A press only when it was the latest folder request and nothing was pressed
       // since: if the user moved on (even back to the same spot), just finish loading quietly.
@@ -6509,9 +6585,9 @@ void App::normalizeIndexes() {
     state_.focus = FocusColumn::Types;
   }
   // Moving back to the rail ends the visit that started on the Home.
-  if (!selectedTypeIsFavorites() || state_.focus == FocusColumn::Types || state_.focus == FocusColumn::Playlist) {
-    home_.returnFromFavorites = false;
-  }
+  const bool onRail = state_.focus == FocusColumn::Types || state_.focus == FocusColumn::Playlist;
+  if (onRail || state_.selectedType != home_.returnType) home_.returnType = -1;
+  if (onRail || state_.selectedType != 0) home_.browsing = false;
 
   if (usingNodeTree()) {
     const MediaNode *root = selectedRootNode();

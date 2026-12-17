@@ -30,6 +30,10 @@ namespace {
 constexpr const char *kUserAgent = "VLC/3.0.18 LibVLC/3.0.18";
 constexpr const char *kCategoryFileTag = "#kbore-category-1";
 constexpr const char *kIndexFileTag = "#kbore-index-1";
+constexpr const char *kRecentFileTag = "#kbore-recent-1";
+constexpr const char *kRecentFile = "recent.tsv";
+constexpr std::size_t kRecentLimit = 40;
+const char *const kRecentTypes[] = {"movies", "series"};
 const char *const kTypes[] = {"live", "movies", "series"};
 
 // Catalog files are read by the folder and search threads while a reload may be writing them.
@@ -359,6 +363,50 @@ bool looksLikeRadio(const std::string &value) {
     }
   }
   return false;
+}
+
+// Days since 1970-01-01 of a civil date.
+long long daysFromCivil(int year, int month, int day) {
+  year -= month <= 2 ? 1 : 0;
+  const int era = (year >= 0 ? year : year - 399) / 400;
+  const int yearOfEra = year - era * 400;
+  const int dayOfYear = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+  const int dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear;
+  return static_cast<long long>(era) * 146097 + dayOfEra - 719468;
+}
+
+// Epoch seconds or milliseconds, or "2024-01-31[ 12:00[:00]]" (read as UTC); 0 when it is neither.
+long long parseAddedDate(const std::string &value) {
+  if (allDigits(value)) {
+    if (value.size() > 15) return 0;
+    const long long number = std::atoll(value.c_str());
+    return number > 100000000000LL ? number / 1000 : number;  // milliseconds have 13 digits
+  }
+  int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+  char separator = 0;
+  if (std::sscanf(value.c_str(), "%4d-%2d-%2d%c%2d:%2d:%2d", &year, &month, &day, &separator, &hour, &minute, &second) < 3) return 0;
+  if (year < 1970 || month < 1 || month > 12 || day < 1 || day > 31) return 0;
+  return daysFromCivil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
+}
+
+// When the provider added the item. Panels name it differently, so known names come first, then any
+// key that mentions added/created/date except release, air, premiere, birth or expiry dates. Same
+// rules as the Android app.
+long long addedDate(const Json &item) {
+  for (const char *key : {"added", "date_added", "dateAdded", "added_at", "addedAt", "created_at", "createdAt", "created",
+                          "date", "date_add", "last_modified", "lastModified", "timestamp"}) {
+    const long long date = parseAddedDate(text(item, key));
+    if (date > 0) return date;
+  }
+  for (const auto &entry : item.asObject()) {
+    const std::string key = foldText(entry.first);
+    auto mentions = [&key](const char *word) { return key.find(word) != std::string::npos; };
+    if (!mentions("added") && !mentions("created") && !mentions("date")) continue;
+    if (mentions("release") || mentions("air") || mentions("premier") || mentions("birth") || mentions("expir")) continue;
+    const long long date = parseAddedDate(text(item, entry.first.c_str()));
+    if (date > 0) return date;
+  }
+  return 0;
 }
 
 bool streamFromJson(const Json &item, const std::string &type, XtreamDirectClient::Stream &stream, std::string &categoryId) {
@@ -710,14 +758,29 @@ std::string XtreamDirectClient::categoryPath(const std::string &type, const std:
 std::vector<XtreamDirectClient::StoredCategory> XtreamDirectClient::refreshCatalog(const std::string &type) const {
   std::vector<StoredCategory> categories = requestCategories(type);
 
+  // The newest items are stored apart, so the Home never reads the whole catalog.
+  const bool keepRecent = type != "live";
+  std::vector<std::pair<std::string, Stream>> recent;  // category id, item
+  auto trimRecent = [&recent]() {
+    std::stable_sort(recent.begin(), recent.end(), [](const auto &a, const auto &b) { return a.second.added > b.second.added; });
+    if (recent.size() > kRecentLimit) recent.resize(kRecentLimit);
+  };
+
   std::map<std::string, StreamList> byCategory;
-  retryOnce([&]() { byCategory.clear(); }, [&]() {
+  retryOnce([&]() { byCategory.clear(); recent.clear(); }, [&]() {
     requestItems(apiUrl(streamsAction(type)), [&](const Json &item) {
       Stream stream;
       std::string categoryId;
-      if (streamFromJson(item, type, stream, categoryId)) byCategory[categoryId].push_back(std::move(stream));
+      if (!streamFromJson(item, type, stream, categoryId)) return;
+      if (keepRecent) {
+        stream.added = addedDate(item);
+        if (stream.added > 0) recent.emplace_back(categoryId, stream);
+        if (recent.size() >= kRecentLimit * 8) trimRecent();
+      }
+      byCategory[categoryId].push_back(std::move(stream));
     });
   });
+  trimRecent();
 
   std::set<std::string> listed;
   for (StoredCategory &category : categories) {
@@ -746,6 +809,13 @@ std::vector<XtreamDirectClient::StoredCategory> XtreamDirectClient::refreshCatal
   }
   std::set<std::string> written = {"index.tsv"};
   bool stored = true;
+  if (keepRecent) {
+    std::vector<std::string> lines;
+    for (const auto &entry : recent) lines.push_back(field(entry.first) + "\t" + streamLine(entry.second));
+    written.insert(kRecentFile);
+    std::lock_guard<std::mutex> lock(storeMutex());
+    writeLines(typeDir(type) + "/" + kRecentFile, kRecentFileTag, lines);
+  }
   for (auto &entry : byCategory) {
     sortByName(entry.second);
     std::vector<std::string> lines;
@@ -844,6 +914,48 @@ std::string XtreamDirectClient::categoryName(const std::string &type, const std:
     }
   }
   return categoryId;
+}
+
+std::vector<MediaNode> XtreamDirectClient::recentlyAdded(const std::string &type) const {
+  std::vector<std::string> lines;
+  {
+    std::lock_guard<std::mutex> lock(storeMutex());
+    if (!readLines(typeDir(type) + "/" + kRecentFile, kRecentFileTag, lines)) return {};
+  }
+  std::vector<StoredCategory> categories;
+  readIndex(type, categories);
+  std::map<std::string, std::string> names;
+  for (const StoredCategory &category : categories) names[category.id] = category.name;
+
+  std::vector<MediaNode> nodes;
+  for (const std::string &line : lines) {
+    const std::size_t tab = line.find('\t');
+    Stream stream;
+    if (tab == std::string::npos || !streamFromLine(line.substr(tab + 1), stream)) continue;
+    const std::string categoryId = line.substr(0, tab);
+    const auto name = names.find(categoryId);
+    nodes.push_back(streamNode(type, categoryId, name == names.end() ? categoryId : name->second, stream));
+  }
+  return nodes;
+}
+
+bool XtreamDirectClient::hasRecentLists() const {
+  for (const char *type : kRecentTypes) {
+    struct stat info {};
+    if (stat((typeDir(type) + "/" + kRecentFile).c_str(), &info) != 0) return false;
+  }
+  return true;
+}
+
+void XtreamDirectClient::markRecentLists() const {
+  for (const char *type : kRecentTypes) {
+    const std::string path = typeDir(type) + "/" + kRecentFile;
+    struct stat info {};
+    if (stat(path.c_str(), &info) == 0) continue;
+    makeDirs(catalogDir_, typeDir(type));
+    std::lock_guard<std::mutex> lock(storeMutex());
+    writeLines(path, kRecentFileTag, {});
+  }
 }
 
 void XtreamDirectClient::removeStoredCatalog(const std::string &sourceUrl) {
