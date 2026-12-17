@@ -196,13 +196,22 @@ void Graphics::present() {
 #endif
 }
 
+static Rect g_clip{0, 0, Graphics::Width, Graphics::Height};
+
+static bool outsideClip(int x, int y) {
+  return x < g_clip.x || y < g_clip.y || x >= g_clip.x + g_clip.w || y >= g_clip.y + g_clip.h;
+}
+
+void Graphics::setClip(int x, int y, int w, int h) { g_clip = Rect{x, y, w, h}; }
+void Graphics::clearClip() { g_clip = Rect{0, 0, Width, Height}; }
+
 void Graphics::putPixel(int x, int y, Color color) {
-  if (x < 0 || y < 0 || x >= Width || y >= Height) return;
+  if (x < 0 || y < 0 || x >= Width || y >= Height || outsideClip(x, y)) return;
   g_pixels[y * Width + x] = pack(color);
 }
 
 void Graphics::blendPixel(int x, int y, Color color) {
-  if (x < 0 || y < 0 || x >= Width || y >= Height) return;
+  if (x < 0 || y < 0 || x >= Width || y >= Height || outsideClip(x, y)) return;
   if (color.a == 255) { putPixel(x, y, color); return; }
   Color dst = unpack(g_pixels[y * Width + x]);
   float a = color.a / 255.0f;

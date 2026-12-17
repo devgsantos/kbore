@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nstv/config.hpp"
+#include "nstv/home_rows.hpp"
 #include "nstv/models.hpp"
 #include "nstv/parser_api_client.hpp"
 #include "nstv/platform.hpp"
@@ -19,6 +20,7 @@
 #include <cstddef>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <thread>
 #include <memory>
 #include <utility>
@@ -29,7 +31,7 @@
 namespace nstv {
 
 enum class ScreenId { Dashboard, Playlists, AddPlaylist, Player, Settings, Parental };
-enum class FocusColumn { Playlist, Types, Categories, Channels };
+enum class FocusColumn { Playlist, Types, Categories, Channels, Home };
 
 struct AppState {
   ScreenId screen = ScreenId::Dashboard;
@@ -80,7 +82,11 @@ struct AppState {
   MediaNode favoritesRootNode;
   TypeGroup favoritesTypeGroup;
 
-  // Search (node-tree playlists): a virtual root like Favorites, rail index 0.
+  // The provider's newest titles, newest first, for the Home (Xtream lists only).
+  std::vector<MediaNode> recentMovies;
+  std::vector<MediaNode> recentSeries;
+
+  // Search (node-tree playlists): a virtual root like Favorites, rail index 1.
   std::string searchQuery;           // last submitted query
   MediaNode searchRootNode;          // "All results" + one folder per content type
   TypeGroup searchTypeGroup;
@@ -220,6 +226,49 @@ private:
     FocusColumn focus = FocusColumn::Channels;
   };
 
+  // The Home (home_screen.cpp): rows of favorites and recently added titles, shown when the rail's first entry is selected.
+  static constexpr int kHomeDragNone = -2;
+  struct HomeView {
+    std::vector<HomeRow> rows;
+    bool dirty = true;  // rebuild rows before the next use
+    int row = 0;
+    std::array<int, kHomeRowKinds> tile{};  // selected tile per HomeRowKind; tiles.size() = "See all"
+    int targetY = 0;
+    float scrollY = 0.0f;
+    std::array<float, kHomeRowKinds> scrollX{};
+    int dragRow = kHomeDragNone;  // row a touch drag started on; -1 = between rows
+    bool dragHorizontal = false;
+    int returnType = -1;     // rail entry opened by "See all": B there goes back to the Home
+    bool browsing = false;   // a series opened from the Home is shown in the columns, under root
+    MediaNode root;
+    std::unordered_map<std::string, std::string> captions;  // titles shortened to the tile width
+  };
+  HomeView home_;
+
+  bool selectedTypeIsHome() const;
+  void goHome();
+  void selectStartSection();
+  void refreshHomeRows();
+  bool isParentalBlockedOnHome(const MediaNode &node) const;
+  const HomeRow *selectedHomeRow() const;
+  const MediaNode *selectedHomeNode() const;
+  void moveHomeTile(int delta);
+  void moveHomeRow(int delta);
+  bool handleHome(Button button);
+  void openHomeTile();
+  bool returnToHomeOnBack();
+  int homeRowAt(int y) const;
+  void handleHomeTouchTap(int x, int y);
+  void handleHomeTouchDrag(int x, int y);
+  const std::string &homeCaption(const std::string &value, int maxW);
+  void renderHome();
+
+  bool drawImageUrl(const std::string &url, int x, int y, int w, int h);
+  void drawLogoOrFallback(const Channel &channel, int x, int y, int w, int h, bool folder = false, const std::string &fallbackLogo = std::string());
+  void drawCard(int x, int y, int w, int h, int radius, bool selected, bool focused);
+  void drawProgress(const Channel &ch, int x, int y, int w);
+  void renderInfoStrip(const Channel *selectedChannel, const Channel *detailsChannel, const std::string &inheritedLogo, const std::string &position);
+
   void render();
   void paceFrame();
   void renderSettingsShell(int activeSection, bool sectionListFocused);
@@ -264,6 +313,7 @@ private:
   int touchFingerId_ = -1;
   int touchStartX_ = 0;
   int touchStartY_ = 0;
+  int touchLastX_ = 0;
   int touchLastY_ = 0;
   bool playerTouchOverlayWasVisible_ = false;
   long long playerTouchLastSeekMs_ = 0;
@@ -312,6 +362,7 @@ private:
   std::string vodDetailsKeyForChannel(const Channel &channel) const;
   const VodDetails *cachedVodDetailsForChannel(const Channel &channel) const;
   void requestVodDetailsForChannel(const Channel &channel);
+  bool vodDetailsBusy() const;
   void updateVodDetailsLoad();
   std::string channelEpgKey(const Channel &channel) const;
   std::vector<std::string> channelEpgKeys(const Channel &channel) const;
@@ -354,18 +405,21 @@ private:
   std::vector<Category> parentalCategoriesForType(StreamType type) const;
   bool currentNodeChildrenAreItems() const;
   bool ensureNodeChildrenLoaded(MediaNode &node);
+  const MediaNode *findLoadedCopy(const MediaNode &node) const;
   Channel channelFromNode(const MediaNode &node) const;
   bool resolveNodeSelectionForChannel(const Channel &channel, NodeSelection &selection) const;
   void applyNodeSelection(const NodeSelection &selection);
   void enterNode(const MediaNode &node, int childIndex);
   void playNode(const MediaNode &node);
   void loadFavoritesForActivePlaylist();
+  MediaNode favoriteNodeForChannel(const Channel &channel) const;
   void rebuildFavoritesNode();
   std::string favoriteIdForChannel(const Channel &channel) const;
   bool isFavorite(const Channel &channel) const;
   bool toggleFavorite(const Channel &channel);
   bool selectedTypeIsFavorites() const;
   bool selectedTypeIsSearch() const;
+  int favoritesTypeIndex() const;
   int firstContentTypeIndex() const;   // rail index of the playlist's first content type
   // Favorite identity for a tree node: playable items as channels, series shows as folders.
   bool canFavoriteNode(const MediaNode &node) const;
@@ -460,6 +514,7 @@ private:
   NavigationSnapshot nodeLoadSnapshot_;      // context of that A press
   uint64_t nodeLoadReplayInputCount_ = 0;    // inputCount_ at that A press
   uint64_t inputCount_ = 0;                  // every handled button/touch-down
+  std::set<std::string> nodeChildrenEmpty_;  // those of nodeChildrenLoaded_ that had no items
   std::set<std::string> nodeChildrenLoaded_; // manifestId + ":" + nodeId, including empty folders
 
   std::thread searchThread_;
@@ -486,6 +541,8 @@ private:
   bool playlistLoadForceRefresh_ = false;
   PlaylistConfig playlistLoadPlaylist_;
   Manifest playlistLoadManifest_;
+  std::vector<MediaNode> playlistLoadRecentMovies_;
+  std::vector<MediaNode> playlistLoadRecentSeries_;
   std::string playlistLoadMessage_;
   std::string playlistLoadError_;
 

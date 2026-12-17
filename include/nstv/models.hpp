@@ -7,7 +7,7 @@ namespace nstv {
 
 enum class Provider { Local, M3u, Xtream };
 
-enum class StreamType { Live, Movies, Series, Radio, Favorites, Search };
+enum class StreamType { Live, Movies, Series, Radio, Favorites, Search, Home };
 
 struct Category {
   std::string id;

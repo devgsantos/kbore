@@ -59,11 +59,25 @@ Saved playlists appear in the Playlists screen. Switching between them reuses
 the per-playlist cache when it is still valid, avoiding a full download on every
 switch.
 
+### Home
+
+**Home** is the first entry of the left column and the screen Kboré opens on.
+Its rows are favorite channels (live TV and radio), favorite movies, favorite
+series, recently added movies and recently added series. Each row ends with
+**See all**, which opens the full section; `B` there returns to the Home.
+Opening a series shows its episodes.
+
+The recently added rows use the date given by the provider, so they need an Xtream
+account: M3U lists carry no dates. They follow the list's refresh interval.
+
+Titles from categories hidden or locked in Parental Control are not shown on the
+Home.
+
 ### Dashboard
 
 The dashboard is organized into three browsing columns:
 
-1. **Root / Stream Types** — Search, Favorites, Live TV, Movies, Series, Radio,
+1. **Root / Stream Types** — Home, Search, Favorites, Live TV, Movies, Series, Radio,
    and other roots supplied by the playlist.
 2. **Categories** — groups or folders inside the selected root.
 3. **Next / Items** — channels, movies, shows, seasons, episodes, or deeper
@@ -85,12 +99,13 @@ manifest.
 
 | Control | Action |
 | --- | --- |
-| D-pad | Move between columns and items |
+| D-pad or either analog stick | Move between columns and items |
 | `A` | Open a root/folder, load a category, or play the selected item |
 | `B` | Return to the previous column or folder |
 | `X` | Switch the item panel between list and grid view |
 | `Y` | Add or remove the selected playable item from Favorites |
 | `L` / `R` | Move backward or forward by 10 items |
+| `B` on the left column | Go to the Home |
 | `+` | Open Playlists |
 
 #### Playback
@@ -99,12 +114,27 @@ manifest.
 | --- | --- |
 | `A` | Show controls, then pause or resume |
 | `B` | Stop playback and return to the dashboard |
-| D-pad left/right | Seek backward/forward 10 seconds in VOD |
+| D-pad or stick left/right | Seek backward/forward 10 seconds in VOD |
 | `L` / `R` | Seek backward/forward 30 seconds in VOD |
 
 The first playback command wakes a hidden overlay without accidentally applying
 the command. Press the command again while the overlay is visible. `B` remains
 the immediate controller exit.
+
+#### One Joy-Con
+
+A single Joy-Con, held upright, is enough. On-screen hints follow the connected side, and the
+normal controls return as soon as the other Joy-Con connects.
+
+| Action | Right only | Left only (mirrored) |
+| --- | --- | --- |
+| Navigate | Stick | Stick |
+| Open / select | `A` | Left arrow |
+| Back | `B` | Down arrow |
+| List/grid | `X` | Up arrow |
+| Favorite | `Y` | Right arrow |
+| Playlists | `+` | `-` |
+| Skip backward / forward | `ZR` / `R` | `L` / `ZL` |
 
 ### Touchscreen controls
 
@@ -112,6 +142,8 @@ the immediate controller exit.
 
 - Tap a root, category, folder, or item to select and open it directly.
 - Drag vertically inside a dashboard column to scroll that column.
+- On the Home, tap a tile to open it, drag a row sideways to move along it, and
+  drag vertically to change rows.
 - Tap the heart at the right side of a playable item to toggle Favorite without
   opening it.
 - Tap the active playlist selector to open Playlists.

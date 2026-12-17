@@ -40,6 +40,15 @@ public:
   // type: "live", "radio", "movies" or "series"; empty = all.
   NodeChildrenPage search(const std::string &query, const std::string &type, int page, int pageSize) const;
 
+  // The newest movies or series by the provider's added date, newest first (at most 40). Reads the
+  // short list stored with the catalog; never asks the provider. Empty when there is none.
+  std::vector<MediaNode> recentlyAdded(const std::string &type) const;
+
+  // False for a catalog stored before the newest lists were kept.
+  bool hasRecentLists() const;
+  // Stores empty lists where they are missing, so a failed upgrade is not tried on every launch.
+  void markRecentLists() const;
+
   EpgPage loadShortEpg(const std::string &streamId, int limit) const;
 
   // The provider's own data; fields it does not have stay empty.
@@ -63,6 +72,7 @@ public:
     std::string logo;
     std::string extension;
     bool radio = false;
+    long long added = 0;  // epoch seconds, 0 = unknown; only used while a catalog is read
   };
 
   struct StoredCategory {
