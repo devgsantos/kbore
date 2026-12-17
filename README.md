@@ -628,18 +628,24 @@ normalize or remove the icons before rendering.
 
 ## Playlist Loading and Cache
 
-Kboré loads M3U and Xtream sources through the configured parser API. The app
-expects the parser to return a lightweight initial manifest and to load deeper
-folders through child-page requests instead of returning a full recursive tree
-on first import.
+Kboré loads M3U sources through the configured parser API. The app expects the
+parser to return a lightweight initial manifest and to load deeper folders
+through child-page requests instead of returning a full recursive tree on first
+import.
+
+Xtream accounts are read straight from the provider (`player_api.php`), not
+through the parser: many providers block datacenter addresses such as the
+parser's. Refreshing an Xtream list downloads its catalogs one at a time and
+stores them on the SD card with one file per category; folders and Search then
+read those files. The parser is only used for movie/series details by title and,
+when the provider has no guide for a channel, for an XMLTV guide.
 
 The important parser endpoints are:
 
 ```text
 POST /api/nodes/parse-url
-POST /api/nodes/xtream/manifest
 POST /api/nodes/children
-POST /api/xtream/epg/short
+POST /api/xtream/epg/programs
 ```
 
 The app stores cached data by playlist id so switching saved lists does not
@@ -653,6 +659,7 @@ sdmc:/switch/kbore/manifests/<playlist-id>_manifest.json.gz
 sdmc:/switch/kbore/cache/<playlist-id>_<provider>_<type>_<category>_page_<n>.json
 sdmc:/switch/kbore/cache/<playlist-id>_node_<node-id>_page_<n>.json
 sdmc:/switch/kbore/cache/<playlist-id>_epg_<channel-key>.json
+sdmc:/switch/kbore/cache/xtream/<account-hash>/<type>/{index,c<category>}.tsv
 ```
 
 Legacy manifest files are still read for compatibility:

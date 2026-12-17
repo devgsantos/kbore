@@ -64,6 +64,28 @@ std::string Json::stringify() const {
   return out;
 }
 
+namespace {
+
+void appendUtf8(std::string &out, unsigned int code) {
+  if (code < 0x80) {
+    out += static_cast<char>(code);
+  } else if (code < 0x800) {
+    out += static_cast<char>(0xC0 | (code >> 6));
+    out += static_cast<char>(0x80 | (code & 0x3F));
+  } else if (code < 0x10000) {
+    out += static_cast<char>(0xE0 | (code >> 12));
+    out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+    out += static_cast<char>(0x80 | (code & 0x3F));
+  } else {
+    out += static_cast<char>(0xF0 | (code >> 18));
+    out += static_cast<char>(0x80 | ((code >> 12) & 0x3F));
+    out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+    out += static_cast<char>(0x80 | (code & 0x3F));
+  }
+}
+
+} // namespace
+
 Json JsonParser::parse() {
   skipWhitespace();
   Json value = parseValue();
@@ -101,7 +123,7 @@ Json JsonParser::parseObject() {
     if (c == '}') break;
     if (c != ',') throw std::runtime_error("Expected ',' or '}' in object");
   }
-  return Json(obj);
+  return Json(std::move(obj));
 }
 
 Json JsonParser::parseArray() {
@@ -116,7 +138,7 @@ Json JsonParser::parseArray() {
     if (c == ']') break;
     if (c != ',') throw std::runtime_error("Expected ',' or ']' in array");
   }
-  return Json(arr);
+  return Json(std::move(arr));
 }
 
 Json JsonParser::parseString() {
@@ -124,7 +146,7 @@ Json JsonParser::parseString() {
   std::string out;
   while (pos_ < text_.size()) {
     char c = consume();
-    if (c == '"') return Json(out);
+    if (c == '"') return Json(std::move(out));
     if (c == '\\') {
       char e = consume();
       switch (e) {
@@ -137,12 +159,26 @@ Json JsonParser::parseString() {
         case 'r': out += '\r'; break;
         case 't': out += '\t'; break;
         case 'u': {
-          // Minimal UTF-8 support for ASCII unicode escapes. Non-ASCII becomes '?'.
-          if (pos_ + 4 > text_.size()) throw std::runtime_error("Invalid unicode escape");
-          std::string hex = text_.substr(pos_, 4);
-          pos_ += 4;
-          int code = std::strtol(hex.c_str(), nullptr, 16);
-          out += (code >= 0 && code <= 0x7f) ? static_cast<char>(code) : '?';
+          auto readHex = [this]() {
+            if (pos_ + 4 > text_.size()) throw std::runtime_error("Invalid unicode escape");
+            unsigned int value = 0;
+            for (int i = 0; i < 4; ++i) {
+              const char h = text_[pos_++];
+              if (!std::isxdigit(static_cast<unsigned char>(h))) throw std::runtime_error("Invalid unicode escape");
+              value = value * 16 + static_cast<unsigned int>(h <= '9' ? h - '0' : (h | 0x20) - 'a' + 10);
+            }
+            return value;
+          };
+          unsigned int code = readHex();
+          if (code >= 0xD800 && code <= 0xDBFF && text_.compare(pos_, 2, "\\u") == 0) {
+            const std::size_t lowStart = pos_;
+            pos_ += 2;
+            const unsigned int low = readHex();
+            if (low >= 0xDC00 && low <= 0xDFFF) code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+            else pos_ = lowStart;  // Not a pair: the next escape stands on its own.
+          }
+          if (code >= 0xD800 && code <= 0xDFFF) code = '?';  // Half of a pair.
+          appendUtf8(out, code);
           break;
         }
         default: throw std::runtime_error("Invalid string escape");

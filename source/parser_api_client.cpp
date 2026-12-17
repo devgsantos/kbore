@@ -8,6 +8,9 @@
 #include <ctime>
 #include "nstv/manifest_json.hpp"
 #include "nstv/platform.hpp"
+#include "nstv/xtream_direct_client.hpp"
+#include <mutex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <cstdio>
@@ -203,8 +206,24 @@ ManifestLoadResult ParserApiClient::loadM3uManifestWithCacheText(const std::stri
 }
 
 ManifestLoadResult ParserApiClient::loadXtreamManifestWithCacheText(const std::string &xtreamUrl) const {
-  std::string body = std::string("{\"url\":\"") + jsonEscape(xtreamUrl) + "\"}";
-  return loadManifestEndpointWithCacheText(endpoint("/api/nodes/xtream/manifest"), body, Provider::Xtream);
+  // Straight from the provider, not through the parser: see XtreamDirectClient.
+  XtreamDirectClient client(xtreamUrl, progress_);
+  ManifestLoadResult result;
+  Manifest &manifest = result.manifest;
+  manifest.id = "xtream-playlist";
+  manifest.name = client.baseUrl();
+  manifest.source = xtreamUrl;
+  manifest.provider = Provider::Xtream;
+  manifest.nodes = client.loadRoots();
+  for (const MediaNode &root : manifest.nodes) {
+    appendNodeTypes(root, manifest);
+    manifest.totalItems += root.totalItems;
+  }
+  manifest.totalChannels = manifest.totalItems;
+  if (manifest.nodes.empty()) {
+    throw std::runtime_error("Xtream server returned no content");
+  }
+  return result;
 }
 
 Manifest ParserApiClient::loadManifestEndpoint(const std::string &endpointUrl, const std::string &body, Provider provider) const {
@@ -305,6 +324,10 @@ NodeChildrenPage ParserApiClient::loadNodeChildren(
   int page,
   int pageSize
 ) const {
+  if (provider == Provider::Xtream) {
+    return XtreamDirectClient(sourceUrl).loadNodeChildren(nodeId, page, pageSize);
+  }
+
   std::ostringstream body;
   body << "{\"url\":\"" << jsonEscape(sourceUrl) << "\",";
   body << "\"provider\":\"" << toString(provider) << "\",";
@@ -327,6 +350,10 @@ NodeChildrenPage ParserApiClient::searchNodes(
   int page,
   int pageSize
 ) const {
+  if (provider == Provider::Xtream) {
+    return XtreamDirectClient(sourceUrl).search(query, type, page, pageSize);
+  }
+
   std::ostringstream body;
   body << "{\"url\":\"" << jsonEscape(sourceUrl) << "\",";
   body << "\"provider\":\"" << toString(provider) << "\",";
@@ -656,6 +683,21 @@ EpgPage ParserApiClient::loadEpgPrograms(
     throw std::runtime_error("Playlist URL/source is empty");
   }
 
+  // Accounts whose XMLTV the parser could not read: not asked again in this session.
+  static std::mutex unreadableMutex;
+  static std::set<std::string> unreadableSources;
+
+  if (provider == Provider::Xtream) {
+    const std::string xtreamStreamId = XtreamDirectClient::streamIdForChannel(channel);
+    if (!xtreamStreamId.empty()) {
+      EpgPage direct = XtreamDirectClient(sourceUrl).loadShortEpg(xtreamStreamId, pageSize);
+      if (!direct.programs.empty()) return direct;
+    }
+    // No guide for this channel at the provider: the parser may find it by name in an XMLTV file.
+    std::lock_guard<std::mutex> lock(unreadableMutex);
+    if (manualEpgUrl.empty() && unreadableSources.count(sourceUrl)) return EpgPage{};
+  }
+
   std::ostringstream body;
   body << "{\"url\":\"" << jsonEscape(sourceUrl) << "\",";
   body << "\"provider\":\"" << toString(provider) << "\",";
@@ -696,9 +738,7 @@ EpgPage ParserApiClient::loadEpgPrograms(
 
   body << "}";
 
-  const std::string path = provider == Provider::Xtream
-    ? (!channel.streamId.empty() ? "/api/xtream/epg/short" : "/api/xtream/epg/programs")
-    : "/api/epg/programs";
+  const std::string path = provider == Provider::Xtream ? "/api/xtream/epg/programs" : "/api/epg/programs";
 
   std::printf(
     "[KBORE] EPG request path=%s channel='%s' epgChannelId='%s' tvgId='%s' tvgName='%s' streamId='%s' manualEpg=%s\n",
@@ -711,19 +751,19 @@ EpgPage ParserApiClient::loadEpgPrograms(
     manualEpgUrl.empty() ? "no" : "yes"
   );
 
-  Json json = requestJson(endpoint(path), body.str());
-  EpgPage pageResult = epgPageFromJson(json);
-
-  if (provider == Provider::Xtream && !channel.streamId.empty() && pageResult.programs.empty()) {
-    std::printf(
-      "[KBORE] Xtream short EPG returned no programs for streamId='%s'; trying XMLTV fallback\n",
-      channel.streamId.c_str()
-    );
-    Json fallbackJson = requestJson(endpoint("/api/xtream/epg/programs"), body.str());
-    pageResult = epgPageFromJson(fallbackJson);
+  if (provider == Provider::Xtream) {
+    try {
+      return epgPageFromJson(requestJson(endpoint(path), body.str()));
+    } catch (const std::exception &ex) {
+      std::printf("[KBORE] XMLTV fallback failed: %s\n", ex.what());
+      if (!manualEpgUrl.empty()) throw;
+      std::lock_guard<std::mutex> lock(unreadableMutex);
+      unreadableSources.insert(sourceUrl);
+      return EpgPage{};
+    }
   }
 
-  return pageResult;
+  return epgPageFromJson(requestJson(endpoint(path), body.str()));
 }
 
 VodDetails ParserApiClient::loadVodDetails(
@@ -747,6 +787,35 @@ VodDetails ParserApiClient::loadVodDetails(
     if (slashPos != std::string::npos) {
       seriesId = seriesId.substr(0, slashPos);
     }
+  }
+
+  if (provider == Provider::Xtream) {
+    // The movie database (through the parser) only needs the title, not the account.
+    VodDetails details;
+    try {
+      const std::string titleBody = "{\"url\":\"\",\"provider\":\"m3u\",\"title\":\"" + jsonEscape(channel.name) +
+        "\",\"language\":\"" + jsonEscape(language.empty() ? "pt-BR" : language) + "\"}";
+      details = vodDetailsFromJson(
+        requestJson(endpoint(series ? "/api/series-details" : "/api/movie-details"), titleBody),
+        channel
+      );
+    } catch (const std::exception &ex) {
+      std::printf("[KBORE] title details failed: %s\n", ex.what());
+    }
+    if (!details.description.empty()) return details;
+
+    const std::string vodId = series ? seriesId : XtreamDirectClient::streamIdForChannel(channel);
+    if (!vodId.empty()) {
+      const XtreamDirectClient client(sourceUrl);
+      const VodDetails own = series ? client.loadSeriesInfo(vodId) : client.loadMovieInfo(vodId);
+      details.description = own.description;
+      if (details.title.empty()) details.title = own.title;
+      if (details.releaseDate.empty()) details.releaseDate = own.releaseDate;
+      if (details.posterUrl.empty() || details.posterUrl == channel.logo) {
+        details.posterUrl = own.posterUrl.empty() ? channel.logo : own.posterUrl;
+      }
+    }
+    return details;
   }
 
   std::ostringstream body;
