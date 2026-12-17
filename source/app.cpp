@@ -1,4 +1,5 @@
 #include "nstv/app.hpp"
+#include "nstv/dashboard_layout.hpp"
 #include "nstv/i18n.hpp"
 #include "nstv/log.hpp"
 #include "nstv/xtream_direct_client.hpp"
@@ -197,51 +198,6 @@ const std::vector<SettingsSectionDef> &settingsSections() {
   return sections;
 }
 
-const Color kSetText = rgb(248, 250, 252);
-const Color kSetMuted = rgb(166, 178, 207);
-const Color kSetSoft = rgb(195, 205, 227);
-const Color kSetAccent = rgb(0, 191, 255);
-const Color kSetPanel = rgb(11, 18, 34);
-const Color kSetPanelBorder = rgb(24, 35, 59);
-const Color kSetRow = rgb(14, 24, 48);
-const Color kSetRowFocus = rgb(16, 40, 74);
-const Color kSetSelected = rgb(15, 42, 77);
-const Color kSetSelectedBorder = rgb(30, 95, 148);
-// ---- Dashboard layout (shared by rendering and touch) ---------------------------------------
-constexpr int kDashBodyY = 84;
-constexpr int kDashBodyH = 476;
-constexpr int kDashRailX = 40;
-constexpr int kDashRailW = 228;
-constexpr int kDashCatX = 284;
-constexpr int kDashCatW = 292;
-constexpr int kDashChanX = 592;
-constexpr int kDashChanW = 648;
-constexpr int kDashRailRowsY = kDashBodyY + 12;
-constexpr int kDashRailRowH = 56;
-constexpr int kDashRailRowPitch = 62;
-constexpr int kDashTypeRows = 7;
-constexpr int kDashRowsY = kDashBodyY + 56;
-constexpr int kDashCatRowH = 42;
-constexpr int kDashCatRowPitch = 48;
-constexpr int kDashCatRows = 8;
-constexpr int kDashChanRowH = 62;
-constexpr int kDashChanRowPitch = 68;
-constexpr int kDashListRows = 6;
-constexpr int kDashGridColumns = 2;
-constexpr int kDashGridRows = 3;
-constexpr int kDashGridGap = 12;
-constexpr int kDashGridCardW = (kDashChanW - 28 - kDashGridGap) / 2;
-constexpr int kDashGridCardH = 124;
-constexpr int kDashInfoY = 572;
-constexpr int kDashInfoH = 78;
-constexpr int kDashFooterY = 652;
-constexpr int kDashPlaylistX = 210;
-constexpr int kDashPlaylistY = 20;
-constexpr int kDashPlaylistW = 300;
-constexpr int kDashPlaylistH = 44;
-constexpr int kDashSettingsX = 1196;
-constexpr int kDashSettingsY = 20;
-constexpr int kDashSettingsSize = 44;
 
 // Splits a trailing quality tag ("FHD", "HD", "SD", "4K", "UHD") off a channel name for its chip.
 std::string splitQualityTag(const std::string &name, std::string &tag) {
@@ -261,6 +217,7 @@ std::string splitQualityTag(const std::string &name, std::string &tag) {
 
 const char *dashTypeIcon(StreamType type) {
   switch (type) {
+    case StreamType::Home: return "home";
     case StreamType::Favorites: return "heart";
     case StreamType::Search: return "search";
     case StreamType::Movies: return "movie";
@@ -1789,7 +1746,9 @@ void App::handleInput(const InputEvent &event) {
     touchFingerId_ = event.fingerId;
     touchStartX_ = event.x;
     touchStartY_ = event.y;
+    touchLastX_ = event.x;
     touchLastY_ = event.y;
+    home_.dragRow = kHomeDragNone;
     if (state_.screen == ScreenId::Player) {
       const long long now = nowMs();
       playerTouchOverlayWasVisible_ =
@@ -1904,6 +1863,11 @@ void App::handleDashboardTouchTap(int x, int y) {
     }
   }
 
+  if (selectedTypeIsHome()) {
+    handleHomeTouchTap(x, y);
+    return;
+  }
+
   const int categoryCount = usingNodeTree()
     ? (currentNodeChildrenAreItems() ? 1 : static_cast<int>(currentNodeChildren().size()))
     : static_cast<int>(visibleCategoriesForSelectedType().size());
@@ -1974,6 +1938,9 @@ void App::handleDashboardTouchDrag(int x, int y) {
     selected = &state_.selectedType;
     count = static_cast<int>(visibleTypes().size());
     column = FocusColumn::Types;
+  } else if (selectedTypeIsHome()) {
+    handleHomeTouchDrag(x, y);
+    return;
   } else if (touchStartX_ >= kDashCatX && touchStartX_ < kDashCatX + kDashCatW) {
     rowHeight = kDashCatRowPitch;
     selected = &state_.selectedCategory;
@@ -2027,7 +1994,6 @@ void App::handleDashboardTouchDrag(int x, int y) {
   normalizeIndexes();
   loadVisibleEpgForChannelList();
   loadSelectedEpg(false, false);
-  (void)x;
 }
 
 void App::handleSettingsTouchTap(int x, int y) {
@@ -2524,6 +2490,17 @@ void App::handle(Button button) {
 void App::handleDashboard(Button button) {
   if (button == Button::Menu) {
     openSettingsScreen(kSectionPlaylists, false);
+    return;
+  }
+
+  if (selectedTypeIsHome() && handleHome(button)) {
+    return;
+  }
+  if (button == Button::Back && returnToHomeOnBack()) {
+    return;
+  }
+  if (button == Button::Back && state_.hasManifest && state_.focus == FocusColumn::Types) {
+    goHome();
     return;
   }
 
@@ -3204,10 +3181,8 @@ bool App::loadCachedPlaylist(const PlaylistConfig &playlist) {
   state_.nodePath.clear();
   loadFavoritesForActivePlaylist();
   clearSearch();
-  if (!state_.manifest.nodes.empty() || !state_.manifest.types.empty()) {
-    state_.selectedType = firstContentTypeIndex();
-  }
   resetLoadedChannels();
+  selectStartSection();
   normalizeIndexes();
 
   state_.message =
@@ -3450,10 +3425,8 @@ void App::updatePlaylistLoad() {
 
   loadFavoritesForActivePlaylist();
   clearSearch();
-  if (!state_.manifest.nodes.empty() || !state_.manifest.types.empty()) {
-    state_.selectedType = firstContentTypeIndex();
-  }
   resetLoadedChannels();
+  selectStartSection();
   normalizeIndexes();
 
   // Keep the active manifest path compatible without forcing re-downloads.
@@ -4473,6 +4446,11 @@ void App::requestVodDetailsForChannel(const Channel &channel) {
   });
 }
 
+bool App::vodDetailsBusy() const {
+  std::lock_guard<std::mutex> lock(vodDetailsMutex_);
+  return vodDetailsActive_;
+}
+
 void App::updateVodDetailsLoad() {
   VodDetailsResult result;
   bool done = false;
@@ -5026,8 +5004,13 @@ void App::resetLoadedChannels() {
 }
 
 std::vector<TypeGroup> App::visibleTypes() const {
+  TypeGroup homeGroup;
+  homeGroup.id = StreamType::Home;
+  homeGroup.label = "Home";
+
   if (usingNodeTree()) {
     std::vector<TypeGroup> groups;
+    groups.push_back(homeGroup);
     groups.push_back(state_.searchTypeGroup);
     groups.push_back(state_.favoritesTypeGroup);
 
@@ -5047,6 +5030,7 @@ std::vector<TypeGroup> App::visibleTypes() const {
 
   if (state_.hasManifest) {
     std::vector<TypeGroup> groups;
+    groups.push_back(homeGroup);
     groups.push_back(state_.favoritesTypeGroup);
     groups.insert(groups.end(), state_.manifest.types.begin(), state_.manifest.types.end());
     return groups;
@@ -5067,7 +5051,7 @@ const TypeGroup *App::selectedTypeGroup() const {
     return &state_.favoritesTypeGroup;
   }
 
-  int index = state_.selectedType - 1;
+  int index = state_.selectedType - firstContentTypeIndex();
   if (index >= 0 && index < static_cast<int>(state_.manifest.types.size())) {
     return &state_.manifest.types[static_cast<std::size_t>(index)];
   }
@@ -5119,18 +5103,18 @@ const MediaNode *App::selectedRootNode() const {
     return nullptr;
   }
 
-  // Rail: 0 = Search, 1 = Favorites, then the playlist roots that are not hidden.
-  const int totalRoots = static_cast<int>(state_.manifest.nodes.size()) + 2;
-  int index = std::clamp(state_.selectedType, 0, std::max(0, totalRoots - 1));
-
-  if (index == 0) {
+  // Rail: Home (no tree), Search, Favorites, then the playlist roots that are not hidden.
+  if (selectedTypeIsHome()) {
+    return nullptr;
+  }
+  if (selectedTypeIsSearch()) {
     return &state_.searchRootNode;
   }
-  if (index == 1) {
+  if (selectedTypeIsFavorites()) {
     return &state_.favoritesRootNode;
   }
 
-  index -= 2;
+  const int index = state_.selectedType - firstContentTypeIndex();
   std::vector<int> visibleIndexes;
   for (int i = 0; i < static_cast<int>(state_.manifest.nodes.size()); ++i) {
     if (!isParentalHidden(parentalKeyForNode(state_.manifest.nodes[static_cast<std::size_t>(i)]))) {
@@ -5150,18 +5134,18 @@ MediaNode *App::selectedRootNode() {
     return nullptr;
   }
 
-  // Rail: 0 = Search, 1 = Favorites, then the playlist roots that are not hidden.
-  const int totalRoots = static_cast<int>(state_.manifest.nodes.size()) + 2;
-  int index = std::clamp(state_.selectedType, 0, std::max(0, totalRoots - 1));
-
-  if (index == 0) {
+  // Rail: Home (no tree), Search, Favorites, then the playlist roots that are not hidden.
+  if (selectedTypeIsHome()) {
+    return nullptr;
+  }
+  if (selectedTypeIsSearch()) {
     return &state_.searchRootNode;
   }
-  if (index == 1) {
+  if (selectedTypeIsFavorites()) {
     return &state_.favoritesRootNode;
   }
 
-  index -= 2;
+  const int index = state_.selectedType - firstContentTypeIndex();
   std::vector<int> visibleIndexes;
   for (int i = 0; i < static_cast<int>(state_.manifest.nodes.size()); ++i) {
     if (!isParentalHidden(parentalKeyForNode(state_.manifest.nodes[static_cast<std::size_t>(i)]))) {
@@ -5882,12 +5866,12 @@ bool App::resolveNodeSelectionForChannel(const Channel &channel, NodeSelection &
 
   if (channel.type == StreamType::Favorites) {
     std::vector<int> favoritePath;
-    if (visit(state_.favoritesRootNode, 0, favoritePath)) {
+    if (visit(state_.favoritesRootNode, favoritesTypeIndex(), favoritePath)) {
       return true;
     }
   }
 
-  int visibleTypeIndex = 1;
+  int visibleTypeIndex = firstContentTypeIndex();
   for (const MediaNode &root : state_.manifest.nodes) {
     if (isParentalHidden(parentalKeyForNode(root))) {
       continue;
@@ -5902,7 +5886,7 @@ bool App::resolveNodeSelectionForChannel(const Channel &channel, NodeSelection &
   }
 
   std::vector<int> favoritePath;
-  return visit(state_.favoritesRootNode, 0, favoritePath);
+  return visit(state_.favoritesRootNode, favoritesTypeIndex(), favoritePath);
 }
 
 void App::applyNodeSelection(const NodeSelection &selection) {
@@ -6067,7 +6051,34 @@ void restoreLoadedFolders(MediaNode &node, const std::map<std::string, std::vect
 
 } // namespace
 
+MediaNode App::favoriteNodeForChannel(const Channel &channel) const {
+  MediaNode item;
+  item.title = channel.name;
+  item.name = channel.name;
+  item.type = toString(channel.type);
+  item.logo = channel.logo;
+  item.group = channel.group.empty() ? "Favorites" : channel.group;
+  item.groupId = channel.groupId;
+  if (isSeriesFavoriteChannel(channel)) {
+    // A favorite series is its folder in the playlist tree: opening it loads the episodes.
+    item.id = channel.streamId;
+    item.kind = "folder";
+    item.hasChildren = true;
+    item.playable = false;
+  } else {
+    item.id = channel.id;
+    item.kind = "item";
+    item.url = channel.url;
+    item.tvgId = channel.tvgId;
+    item.tvgName = channel.tvgName;
+    item.streamId = channel.streamId;
+    item.playable = true;
+  }
+  return item;
+}
+
 void App::rebuildFavoritesNode() {
+  home_.dirty = true;
   const int total = static_cast<int>(state_.favoriteChannels.size());
 
   state_.favoritesTypeGroup = TypeGroup{};
@@ -6086,29 +6097,7 @@ void App::rebuildFavoritesNode() {
   std::vector<MediaNode> nodes;
   nodes.reserve(state_.favoriteChannels.size());
   for (const Channel &channel : state_.favoriteChannels) {
-    MediaNode item;
-    item.title = channel.name;
-    item.name = channel.name;
-    item.type = toString(channel.type);
-    item.logo = channel.logo;
-    item.group = channel.group.empty() ? "Favorites" : channel.group;
-    item.groupId = channel.groupId;
-    if (isSeriesFavoriteChannel(channel)) {
-      // A favorite series is its folder in the playlist tree: opening it loads the episodes.
-      item.id = channel.streamId;
-      item.kind = "folder";
-      item.hasChildren = true;
-      item.playable = false;
-    } else {
-      item.id = channel.id;
-      item.kind = "item";
-      item.url = channel.url;
-      item.tvgId = channel.tvgId;
-      item.tvgName = channel.tvgName;
-      item.streamId = channel.streamId;
-      item.playable = true;
-    }
-    nodes.push_back(std::move(item));
+    nodes.push_back(favoriteNodeForChannel(channel));
   }
 
   std::map<std::string, std::vector<MediaNode>> loaded;
@@ -6456,15 +6445,19 @@ bool App::toggleFavorite(const Channel &input) {
 }
 
 bool App::selectedTypeIsFavorites() const {
-  return state_.hasManifest && state_.selectedType == (usingNodeTree() ? 1 : 0);
+  return state_.hasManifest && state_.selectedType == favoritesTypeIndex();
 }
 
 bool App::selectedTypeIsSearch() const {
-  return usingNodeTree() && state_.selectedType == 0;
+  return usingNodeTree() && state_.selectedType == 1;
+}
+
+int App::favoritesTypeIndex() const {
+  return usingNodeTree() ? 2 : 1;
 }
 
 int App::firstContentTypeIndex() const {
-  return usingNodeTree() ? 2 : 1;
+  return favoritesTypeIndex() + 1;
 }
 
 bool App::favoritesRootSelected() const {
@@ -6509,6 +6502,16 @@ std::string App::breadcrumbText() const {
 void App::normalizeIndexes() {
   auto types = visibleTypes();
   state_.selectedType = std::clamp(state_.selectedType, 0, std::max(0, static_cast<int>(types.size()) - 1));
+
+  if (selectedTypeIsHome()) {
+    if (state_.focus == FocusColumn::Categories || state_.focus == FocusColumn::Channels) state_.focus = FocusColumn::Types;
+  } else if (state_.focus == FocusColumn::Home) {
+    state_.focus = FocusColumn::Types;
+  }
+  // Moving back to the rail ends the visit that started on the Home.
+  if (!selectedTypeIsFavorites() || state_.focus == FocusColumn::Types || state_.focus == FocusColumn::Playlist) {
+    home_.returnFromFavorites = false;
+  }
 
   if (usingNodeTree()) {
     const MediaNode *root = selectedRootNode();
@@ -6600,6 +6603,9 @@ void App::render() {
   drainFinishedEpg();
   updateVodDetailsLoad();
   updateSearchLoad();
+  if (state_.screen != ScreenId::Dashboard) {
+    home_.dirty = true;  // Parental rules may change on the other screens.
+  }
   gfx_.beginFrame();
 
   if (splashVisible_) {
@@ -6639,6 +6645,138 @@ void App::renderSplashGraphic() {
     Graphics::Height,
     true
   );
+}
+
+// Draws url aspect-fitted; false while it is not decoded yet (queued) or when it failed.
+bool App::drawImageUrl(const std::string &url, int x, int y, int w, int h) {
+  if (url.empty()) return false;
+  const Bitmap *bitmap = imageCache_.peek(url);
+  if (bitmap && bitmap->valid()) {
+    const float scale = std::min(static_cast<float>(w) / bitmap->width, static_cast<float>(h) / bitmap->height);
+    const int dw = std::max(1, static_cast<int>(bitmap->width * scale));
+    const int dh = std::max(1, static_cast<int>(bitmap->height * scale));
+    if (dw < w - 2 || dh < h - 2) gfx_.fillRoundRect(x, y, w, h, 10, rgb(17, 27, 49));
+    gfx_.drawImage(*bitmap, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+    return true;
+  }
+  // Queue logo decoding/download without blocking list navigation (no-op once failed).
+  imageCache_.request(url);
+  return false;
+}
+
+void App::drawLogoOrFallback(const Channel &channel, int x, int y, int w, int h, bool folder, const std::string &fallbackLogo) {
+  if (drawImageUrl(channel.logo, x, y, w, h)) {
+    return;
+  }
+  const bool ownImageUnavailable = channel.logo.empty() || imageCache_.hasFailed(channel.logo);
+  if (ownImageUnavailable && fallbackLogo != channel.logo && drawImageUrl(fallbackLogo, x, y, w, h)) {
+    return;
+  }
+
+  // Placeholder tile with the type (or folder) icon.
+  gfx_.fillRoundRect(x, y, w, h, 10, rgb(22, 33, 58));
+  const int icon = std::min(std::min(w, h) / 2, 28);
+  gfx_.drawIcon(folder && channel.logo.empty() ? "folder" : dashTypeIcon(channel.type),
+    x + (w - icon) / 2, y + (h - icon) / 2, icon, rgb(159, 179, 217));
+}
+
+// Cards share the settings look: solid rounded fill, accent border + halo when focused, a
+// quieter border when selected in a column without focus.
+void App::drawCard(int x, int y, int w, int h, int radius, bool selected, bool focused) {
+  if (focused) {
+    gfx_.fillRoundRect(x - 4, y - 4, w + 8, h + 8, radius + 4, rgba(0, 191, 255, 30));
+    gfx_.fillRoundRect(x, y, w, h, radius, kSetRowFocus);
+    gfx_.strokeRoundRect(x, y, w, h, radius, kSetAccent, 2);
+  } else if (selected) {
+    gfx_.fillRoundRect(x, y, w, h, radius, kSetSelected);
+    gfx_.strokeRoundRect(x, y, w, h, radius, kSetSelectedBorder, 1);
+  } else {
+    gfx_.fillRoundRect(x, y, w, h, radius, kSetRow);
+  }
+}
+
+void App::drawProgress(const Channel &ch, int x, int y, int w) {
+  float progress = 0.0f;
+  if (!epgProgressForChannel(ch, progress)) return;
+  gfx_.fillRoundRect(x, y, w, 4, 2, rgb(30, 53, 86));
+  gfx_.fillRoundRect(x, y, std::max(4, static_cast<int>(w * progress)), 4, 2, kSetAccent);
+}
+
+// Details of the selected item under the columns. detailsChannel: whose synopsis to show when it is
+// not the item itself (an episode's series); null for the item.
+void App::renderInfoStrip(const Channel *selectedChannel, const Channel *detailsChannel, const std::string &inheritedLogo, const std::string &position) {
+  const Color text = kSetText;
+  const Color textSoft = kSetSoft;
+  const Color muted = kSetMuted;
+  const std::string provider = providerLabel(state_.hasManifest ? state_.manifest.provider : Provider::Local);
+
+  gfx_.fillRoundRect(kDashRailX, kDashInfoY, kDashChanX + kDashChanW - kDashRailX, kDashInfoH, 18, kSetPanel);
+  gfx_.strokeRoundRect(kDashRailX, kDashInfoY, kDashChanX + kDashChanW - kDashRailX, kDashInfoH, 18, kSetPanelBorder, 1);
+  if (selectedChannel) {
+    const Channel &resolvedDetailsChannel = detailsChannel ? *detailsChannel : *selectedChannel;
+    const bool detailsApplies = isVodType(resolvedDetailsChannel.type);
+    const std::string detailsKey = detailsApplies
+      ? vodDetailsKeyForChannel(resolvedDetailsChannel)
+      : std::string();
+    if (detailsApplies && detailsKey != state_.currentVodDetailsKey) {
+      // One request runs at a time: while busy, ask again on the next frames instead of dropping it.
+      if (!vodDetailsBusy()) state_.currentVodDetailsKey = detailsKey;
+      if (state_.currentVodDetailsKey == detailsKey) requestVodDetailsForChannel(resolvedDetailsChannel);
+    } else if (!detailsApplies) {
+      state_.currentVodDetailsKey.clear();
+    }
+    const VodDetails *details = detailsApplies
+      ? cachedVodDetailsForChannel(resolvedDetailsChannel)
+      : nullptr;
+    Channel displayChannel = resolvedDetailsChannel;
+    if (details && !details->posterUrl.empty()) {
+      displayChannel.logo = details->posterUrl;
+    }
+
+    drawLogoOrFallback(displayChannel, kDashRailX + 16, kDashInfoY + 11, 96, 56, false, inheritedLogo);
+    const std::string footerTitle = details && !details->title.empty()
+      ? details->title
+      : resolvedDetailsChannel.name;
+    const int infoX = kDashRailX + 128;
+    gfx_.drawTextSize(Graphics::fitText(footerTitle, 60), infoX, kDashInfoY + 12, 17, text, true);
+
+    std::string line1;
+    std::string line2;
+    if (selectedChannel->type == StreamType::Live) {
+      const std::string nowNext = epgNowNextLine(*selectedChannel);
+      const std::size_t newline = nowNext.find('\n');
+      line1 = newline == std::string::npos ? nowNext : nowNext.substr(0, newline);
+      line2 = newline == std::string::npos ? "" : nowNext.substr(newline + 1);
+    } else if (details && (!details->description.empty() || !details->releaseDate.empty())) {
+      line1 = details->releaseDate.empty() ? "" : formatReleaseDate(details->releaseDate);
+      line2 = details->description.empty() ? tr("No description available.") : details->description;
+      if (line1.empty()) { line1 = line2; line2.clear(); }
+    } else if (!detailsKey.empty() && state_.vodDetailsAttemptedKeys.count(detailsKey) && !details && vodDetailsBusy()) {
+      line1 = tr("Loading details...");
+    } else {
+      line1 = std::string(resolvedDetailsChannel.type == StreamType::Movies ? tr("Movie") :
+        (resolvedDetailsChannel.type == StreamType::Series ? tr("Series") : tr("Item"))) +
+        (resolvedDetailsChannel.group.empty() ? "" : " - " + resolvedDetailsChannel.group);
+    }
+    const std::string line1Fit = Graphics::fitText(line1, 70);
+    gfx_.drawTextSize(line1Fit, infoX, kDashInfoY + 38, 14, textSoft, false);
+    if (selectedChannel->type == StreamType::Live) {
+      drawProgress(*selectedChannel, infoX + gfx_.textWidthSize(line1Fit, 14) + 14, kDashInfoY + 46, 140);
+    }
+    if (!line2.empty()) {
+      gfx_.drawTextSize(Graphics::fitText(line2, 96), infoX, kDashInfoY + 56, 13, muted, false);
+    }
+
+    if (!position.empty()) {
+      gfx_.drawTextSize(position, kDashChanX + kDashChanW - 20 - gfx_.textWidthSize(position, 14), kDashInfoY + 30, 14, muted, false);
+    }
+  } else if (state_.hasManifest) {
+    gfx_.drawTextSize(Graphics::fitText(state_.manifest.name, 40), kDashRailX + 24, kDashInfoY + 16, 18, text, true);
+    gfx_.drawTextSize(provider, kDashRailX + 24, kDashInfoY + 44, 14, muted, false);
+  } else {
+    gfx_.drawTextSize(tr("No playlist yet"), kDashRailX + 24, kDashInfoY + 16, 18, text, true);
+    gfx_.drawTextSize(tr("Press + to open Settings and add an M3U playlist or Xtream account."), kDashRailX + 24, kDashInfoY + 44, 14, muted, false);
+  }
 }
 
 void App::renderDashboard() {
@@ -6774,54 +6912,6 @@ void App::renderDashboardGraphic() {
     }
   }
 
-  // Draws url aspect-fitted; false while it is not decoded yet (queued) or when it failed.
-  auto drawImageUrl = [&](const std::string &url, int x, int y, int w, int h) {
-    if (url.empty()) return false;
-    const Bitmap *bitmap = imageCache_.peek(url);
-    if (bitmap && bitmap->valid()) {
-      const float scale = std::min(static_cast<float>(w) / bitmap->width, static_cast<float>(h) / bitmap->height);
-      const int dw = std::max(1, static_cast<int>(bitmap->width * scale));
-      const int dh = std::max(1, static_cast<int>(bitmap->height * scale));
-      if (dw < w - 2 || dh < h - 2) gfx_.fillRoundRect(x, y, w, h, 10, rgb(17, 27, 49));
-      gfx_.drawImage(*bitmap, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
-      return true;
-    }
-    // Queue logo decoding/download without blocking list navigation (no-op once failed).
-    imageCache_.request(url);
-    return false;
-  };
-
-  auto drawLogoOrFallback = [&](const Channel &channel, int x, int y, int w, int h, bool folder = false, const std::string &fallbackLogo = std::string()) {
-    if (drawImageUrl(channel.logo, x, y, w, h)) {
-      return;
-    }
-    const bool ownImageUnavailable = channel.logo.empty() || imageCache_.hasFailed(channel.logo);
-    if (ownImageUnavailable && fallbackLogo != channel.logo && drawImageUrl(fallbackLogo, x, y, w, h)) {
-      return;
-    }
-
-    // Placeholder tile with the type (or folder) icon.
-    gfx_.fillRoundRect(x, y, w, h, 10, rgb(22, 33, 58));
-    const int icon = std::min(std::min(w, h) / 2, 28);
-    gfx_.drawIcon(folder && channel.logo.empty() ? "folder" : dashTypeIcon(channel.type),
-      x + (w - icon) / 2, y + (h - icon) / 2, icon, rgb(159, 179, 217));
-  };
-
-  // Cards share the settings look: solid rounded fill, accent border + halo when focused, a
-  // quieter border when selected in a column without focus.
-  auto drawCard = [&](int x, int y, int w, int h, int radius, bool selected, bool focused) {
-    if (focused) {
-      gfx_.fillRoundRect(x - 4, y - 4, w + 8, h + 8, radius + 4, rgba(0, 191, 255, 30));
-      gfx_.fillRoundRect(x, y, w, h, radius, kSetRowFocus);
-      gfx_.strokeRoundRect(x, y, w, h, radius, accent, 2);
-    } else if (selected) {
-      gfx_.fillRoundRect(x, y, w, h, radius, kSetSelected);
-      gfx_.strokeRoundRect(x, y, w, h, radius, kSetSelectedBorder, 1);
-    } else {
-      gfx_.fillRoundRect(x, y, w, h, radius, kSetRow);
-    }
-  };
-
   auto drawPanel = [&](int x, int w) {
     gfx_.fillRoundRect(x, kDashBodyY, w, kDashBodyH, 20, kSetPanel);
     gfx_.strokeRoundRect(x, kDashBodyY, w, kDashBodyH, 20, kSetPanelBorder, 1);
@@ -6877,6 +6967,18 @@ void App::renderDashboardGraphic() {
       const std::string count = std::to_string(t.totalChannels);
       gfx_.drawTextSize(count, x + w - 12 - gfx_.textWidthSize(count, 13, selected), y + 20, 13, selected ? textSoft : muted, selected);
     }
+  }
+
+  if (selectedTypeIsHome()) {
+    renderHome();
+    std::vector<std::pair<std::string, std::string>> hints = {{"A", tr("Open")}, {"+", tr("Settings")}};
+    if (state_.focus == FocusColumn::Home) hints = homeHints();
+    if (state_.focus == FocusColumn::Playlist) hints.front().second = tr("Switch playlist");
+    renderFooterHints(hints, "", kDashFooterY);
+    if (state_.loading) {
+      renderLoadingOverlay(state_.loadingMessage.empty() ? tr("Loading") : state_.loadingMessage);
+    }
+    return;
   }
 
   // Categories ---------------------------------------------------------------
@@ -7065,13 +7167,6 @@ void App::renderDashboardGraphic() {
     return w;
   };
 
-  auto drawProgress = [&](const Channel &ch, int x, int y, int w) {
-    float progress = 0.0f;
-    if (!epgProgressForChannel(ch, progress)) return;
-    gfx_.fillRoundRect(x, y, w, 4, 2, rgb(30, 53, 86));
-    gfx_.fillRoundRect(x, y, std::max(4, static_cast<int>(w * progress)), 4, 2, accent);
-  };
-
   const bool channelsFocused = state_.focus == FocusColumn::Channels;
   auto drawListRow = [&](const ItemView &view, int index, int y, bool selected) {
     const bool focused = selected && channelsFocused;
@@ -7215,74 +7310,11 @@ void App::renderDashboardGraphic() {
     gfx_.drawTextSize(state_.searchLoading ? tr("Searching...") : tr("Loading items"), badgeX + 40, badgeY + 8, 14, text, true);
   }
 
-  // Info strip ----------------------------------------------------------------
-  gfx_.fillRoundRect(kDashRailX, kDashInfoY, kDashChanX + kDashChanW - kDashRailX, kDashInfoH, 18, kSetPanel);
-  gfx_.strokeRoundRect(kDashRailX, kDashInfoY, kDashChanX + kDashChanW - kDashRailX, kDashInfoH, 18, kSetPanelBorder, 1);
-  if (selectedChannel) {
-    const Channel &resolvedDetailsChannel = detailsChannel ? *detailsChannel : *selectedChannel;
-    const bool detailsApplies = isVodType(resolvedDetailsChannel.type);
-    const std::string detailsKey = detailsApplies
-      ? vodDetailsKeyForChannel(resolvedDetailsChannel)
-      : std::string();
-    if (detailsApplies && detailsKey != state_.currentVodDetailsKey) {
-      state_.currentVodDetailsKey = detailsKey;
-      requestVodDetailsForChannel(resolvedDetailsChannel);
-    } else if (!detailsApplies) {
-      state_.currentVodDetailsKey.clear();
-    }
-    const VodDetails *details = detailsApplies
-      ? cachedVodDetailsForChannel(resolvedDetailsChannel)
-      : nullptr;
-    Channel displayChannel = resolvedDetailsChannel;
-    if (details && !details->posterUrl.empty()) {
-      displayChannel.logo = details->posterUrl;
-    }
-
-    drawLogoOrFallback(displayChannel, kDashRailX + 16, kDashInfoY + 11, 96, 56, false, inheritedLogo);
-    const std::string footerTitle = details && !details->title.empty()
-      ? details->title
-      : resolvedDetailsChannel.name;
-    const int infoX = kDashRailX + 128;
-    gfx_.drawTextSize(Graphics::fitText(footerTitle, 60), infoX, kDashInfoY + 12, 17, text, true);
-
-    std::string line1;
-    std::string line2;
-    if (selectedChannel->type == StreamType::Live) {
-      const std::string nowNext = epgNowNextLine(*selectedChannel);
-      const std::size_t newline = nowNext.find('\n');
-      line1 = newline == std::string::npos ? nowNext : nowNext.substr(0, newline);
-      line2 = newline == std::string::npos ? "" : nowNext.substr(newline + 1);
-    } else if (details && (!details->description.empty() || !details->releaseDate.empty())) {
-      line1 = details->releaseDate.empty() ? "" : formatReleaseDate(details->releaseDate);
-      line2 = details->description.empty() ? tr("No description available.") : details->description;
-      if (line1.empty()) { line1 = line2; line2.clear(); }
-    } else if (!detailsKey.empty() && state_.vodDetailsAttemptedKeys.count(detailsKey) && !state_.vodDetailsByKey.count(detailsKey)) {
-      line1 = tr("Loading details...");
-    } else {
-      line1 = std::string(resolvedDetailsChannel.type == StreamType::Movies ? tr("Movie") :
-        (resolvedDetailsChannel.type == StreamType::Series ? tr("Series") : tr("Item"))) +
-        (resolvedDetailsChannel.group.empty() ? "" : " - " + resolvedDetailsChannel.group);
-    }
-    const std::string line1Fit = Graphics::fitText(line1, 70);
-    gfx_.drawTextSize(line1Fit, infoX, kDashInfoY + 38, 14, textSoft, false);
-    if (selectedChannel->type == StreamType::Live) {
-      drawProgress(*selectedChannel, infoX + gfx_.textWidthSize(line1Fit, 14) + 14, kDashInfoY + 46, 140);
-    }
-    if (!line2.empty()) {
-      gfx_.drawTextSize(Graphics::fitText(line2, 96), infoX, kDashInfoY + 56, 13, muted, false);
-    }
-
-    if (dashboardItemTotal > 0 && state_.focus == FocusColumn::Channels) {
-      const std::string position = std::to_string(state_.selectedChannel + 1) + tr(" of ") + std::to_string(dashboardItemTotal);
-      gfx_.drawTextSize(position, kDashChanX + kDashChanW - 20 - gfx_.textWidthSize(position, 14), kDashInfoY + 30, 14, muted, false);
-    }
-  } else if (state_.hasManifest) {
-    gfx_.drawTextSize(Graphics::fitText(state_.manifest.name, 40), kDashRailX + 24, kDashInfoY + 16, 18, text, true);
-    gfx_.drawTextSize(provider, kDashRailX + 24, kDashInfoY + 44, 14, muted, false);
-  } else {
-    gfx_.drawTextSize(tr("No playlist yet"), kDashRailX + 24, kDashInfoY + 16, 18, text, true);
-    gfx_.drawTextSize(tr("Press + to open Settings and add an M3U playlist or Xtream account."), kDashRailX + 24, kDashInfoY + 44, 14, muted, false);
+  std::string position;
+  if (dashboardItemTotal > 0 && state_.focus == FocusColumn::Channels) {
+    position = std::to_string(state_.selectedChannel + 1) + tr(" of ") + std::to_string(dashboardItemTotal);
   }
+  renderInfoStrip(selectedChannel, detailsChannel, inheritedLogo, position);
 
   // Controller hints ----------------------------------------------------------
   std::vector<std::pair<std::string, std::string>> hints;
@@ -7290,6 +7322,7 @@ void App::renderDashboardGraphic() {
     case FocusColumn::Playlist:
       hints = {{"A", tr("Switch playlist")}, {"+", tr("Settings")}};
       break;
+    case FocusColumn::Home:  // normalizeIndexes() keeps this focus on the Home only
     case FocusColumn::Types:
       hints = {{"A", selectedTypeIsSearch() ? tr("Search") : tr("Open")}, {"+", tr("Settings")}};
       break;
@@ -8232,6 +8265,7 @@ std::string App::typeIcon(StreamType type, bool unicodeIcons) {
       case StreamType::Radio: return "♪";
       case StreamType::Favorites: return "★";
       case StreamType::Search: return "?";
+      case StreamType::Home: return "⌂";
     }
   }
 
@@ -8242,6 +8276,7 @@ std::string App::typeIcon(StreamType type, bool unicodeIcons) {
     case StreamType::Radio: return "[RAD]";
     case StreamType::Favorites: return "[*]";
     case StreamType::Search: return "[?]";
+    case StreamType::Home: return "[H]";
   }
   return "[ ]";
 }

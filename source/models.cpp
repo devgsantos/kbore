@@ -10,6 +10,7 @@ std::string toString(StreamType type) {
     case StreamType::Radio: return "radio";
     case StreamType::Favorites: return "favorites";
     case StreamType::Search: return "search";
+    case StreamType::Home: return "home";
   }
   return "live";
 }

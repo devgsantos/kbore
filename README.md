@@ -59,11 +59,22 @@ Saved playlists appear in the Playlists screen. Switching between them reuses
 the per-playlist cache when it is still valid, avoiding a full download on every
 switch.
 
+### Home
+
+**Home** is the first entry of the left column and where Kboré starts when the
+playlist has favorites. It shows up to three rows: favorite channels (live TV and
+radio), favorite movies and favorite series. Each row ends with **See all**, which
+opens the full list in Favorites; `B` there returns to the Home. Opening a series
+shows its episodes.
+
+Favorites from categories hidden or locked in Parental Control are not shown on
+the Home. Without favorites, Kboré starts on the first content type, as before.
+
 ### Dashboard
 
 The dashboard is organized into three browsing columns:
 
-1. **Root / Stream Types** — Search, Favorites, Live TV, Movies, Series, Radio,
+1. **Root / Stream Types** — Home, Search, Favorites, Live TV, Movies, Series, Radio,
    and other roots supplied by the playlist.
 2. **Categories** — groups or folders inside the selected root.
 3. **Next / Items** — channels, movies, shows, seasons, episodes, or deeper
@@ -91,6 +102,7 @@ manifest.
 | `X` | Switch the item panel between list and grid view |
 | `Y` | Add or remove the selected playable item from Favorites |
 | `L` / `R` | Move backward or forward by 10 items |
+| `B` on the left column | Go to the Home |
 | `+` | Open Playlists |
 
 #### Playback
@@ -112,6 +124,8 @@ the immediate controller exit.
 
 - Tap a root, category, folder, or item to select and open it directly.
 - Drag vertically inside a dashboard column to scroll that column.
+- On the Home, tap a tile to open it, drag a row sideways to move along it, and
+  drag vertically to change rows.
 - Tap the heart at the right side of a playable item to toggle Favorite without
   opening it.
 - Tap the active playlist selector to open Playlists.

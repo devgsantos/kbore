@@ -718,6 +718,16 @@ void Graphics::present() {
 #endif
 }
 
+void Graphics::setClip(int x, int y, int w, int h) {
+  if (!g_renderer) return;
+  SDL_Rect clip{x, y, w, h};
+  SDL_RenderSetClipRect(g_renderer, &clip);
+}
+
+void Graphics::clearClip() {
+  if (g_renderer) SDL_RenderSetClipRect(g_renderer, nullptr);
+}
+
 void Graphics::putPixel(int x, int y, Color color) {
   if (!g_renderer) return;
   if (x < 0 || y < 0 || x >= Width || y >= Height) return;

@@ -83,6 +83,10 @@ public:
   void resumeAfterNativeVideo();
   bool isSuspendedForNativeVideo() const;
 
+  // Limits drawing to a rectangle until clearClip().
+  void setClip(int x, int y, int w, int h);
+  void clearClip();
+
   void fillRect(int x, int y, int w, int h, Color color);
   void strokeRect(int x, int y, int w, int h, Color color, int thickness = 1);
   void fillRoundRect(int x, int y, int w, int h, int radius, Color color);
