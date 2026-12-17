@@ -252,7 +252,6 @@ private:
   bool isParentalBlockedOnHome(const MediaNode &node) const;
   const HomeRow *selectedHomeRow() const;
   const MediaNode *selectedHomeNode() const;
-  void loadHomeEpg();
   void moveHomeTile(int delta);
   void moveHomeRow(int delta);
   bool handleHome(Button button);
@@ -263,7 +262,6 @@ private:
   void handleHomeTouchDrag(int x, int y);
   const std::string &homeCaption(const std::string &value, int maxW);
   void renderHome();
-  std::vector<std::pair<std::string, std::string>> homeHints() const;
 
   bool drawImageUrl(const std::string &url, int x, int y, int w, int h);
   void drawLogoOrFallback(const Channel &channel, int x, int y, int w, int h, bool folder = false, const std::string &fallbackLogo = std::string());

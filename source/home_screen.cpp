@@ -16,7 +16,7 @@ constexpr int kHomeW = kDashChanX + kDashChanW - kDashCatX;
 constexpr int kViewX = kHomeX + 2;
 constexpr int kViewY = kDashBodyY + 2;
 constexpr int kViewW = kHomeW - 4;
-constexpr int kViewH = kDashBodyH - 4;
+constexpr int kViewH = kDashHomeBodyH - 4;
 constexpr int kPadX = 18;
 constexpr int kPadY = 6;
 constexpr int kRowTitleH = 35;
@@ -25,8 +25,8 @@ constexpr int kRowGap = 12;
 constexpr int kTileGap = 14;
 constexpr int kTileRadius = 10;
 
-int tileWidth(HomeRowKind kind) { return kind == HomeRowKind::FavoriteChannels ? 150 : 108; }
-int tileHeight(HomeRowKind kind) { return kind == HomeRowKind::FavoriteChannels ? 90 : 162; }
+int tileWidth(HomeRowKind kind) { return kind == HomeRowKind::FavoriteChannels ? 150 : 103; }
+int tileHeight(HomeRowKind kind) { return kind == HomeRowKind::FavoriteChannels ? 90 : 154; }
 int tilePitch(HomeRowKind kind) { return tileWidth(kind) + kTileGap; }
 int rowHeight(HomeRowKind kind) { return kRowTitleH + tileHeight(kind) + kCaptionH; }
 // Every row ends with a "See all" tile.
@@ -61,16 +61,12 @@ void App::goHome() {
   refreshHomeRows();
   state_.focus = home_.rows.empty() ? FocusColumn::Types : FocusColumn::Home;
   normalizeIndexes();
-  loadHomeEpg();
 }
 
-// A playlist was just opened: the Home when it has something to show, else the first content type.
+// A playlist was just opened: always start on the Home, even when it is still empty.
 void App::selectStartSection() {
   home_ = HomeView{};
   goHome();
-  if (home_.rows.empty() && (!state_.manifest.nodes.empty() || !state_.manifest.types.empty())) {
-    state_.selectedType = firstContentTypeIndex();
-  }
 }
 
 // Rebuilds the rows when the favorites changed or another screen (parental rules, playback) was
@@ -166,22 +162,15 @@ const MediaNode *App::selectedHomeNode() const {
   return tile >= 0 && tile < static_cast<int>(row->tiles.size()) ? &row->tiles[static_cast<std::size_t>(tile)] : nullptr;
 }
 
-void App::loadHomeEpg() {
-  const MediaNode *node = selectedHomeNode();
-  if (node && state_.focus == FocusColumn::Home) loadEpgForChannels({channelFromNode(*node)});
-}
-
 void App::moveHomeTile(int delta) {
   const HomeRow *row = selectedHomeRow();
   if (!row) return;
   int &tile = home_.tile[static_cast<std::size_t>(row->kind)];
   tile = std::clamp(tile + delta, 0, tileCount(*row) - 1);
-  loadHomeEpg();
 }
 
 void App::moveHomeRow(int delta) {
   home_.row = std::clamp(home_.row + delta, 0, std::max(0, static_cast<int>(home_.rows.size()) - 1));
-  loadHomeEpg();
 }
 
 // Returns false for buttons the dashboard handles the same way for every rail entry.
@@ -194,7 +183,6 @@ bool App::handleHome(Button button) {
       case Button::Select:
         if (!home_.rows.empty()) {
           state_.focus = FocusColumn::Home;
-          loadHomeEpg();
         }
         return true;
       case Button::Back: state_.focus = FocusColumn::Playlist; return true;
@@ -225,7 +213,6 @@ bool App::handleHome(Button button) {
       if (const MediaNode *node = selectedHomeNode()) {
         toggleFavorite(favoriteChannelForNode(*node));
         refreshHomeRows();
-        loadHomeEpg();
       }
       break;
     case Button::Select: openHomeTile(); break;
@@ -365,7 +352,6 @@ void App::handleHomeTouchTap(int x, int y) {
   home_.row = rowIndex;
   home_.tile[kind] = tile;
   state_.focus = FocusColumn::Home;
-  loadHomeEpg();
   openHomeTile();
 }
 
@@ -416,11 +402,11 @@ const std::string &App::homeCaption(const std::string &value, int maxW) {
 
 void App::renderHome() {
   refreshHomeRows();
-  gfx_.fillRoundRect(kHomeX, kDashBodyY, kHomeW, kDashBodyH, 20, kSetPanel);
-  gfx_.strokeRoundRect(kHomeX, kDashBodyY, kHomeW, kDashBodyH, 20, kSetPanelBorder, 1);
+  gfx_.fillRoundRect(kHomeX, kDashBodyY, kHomeW, kDashHomeBodyH, 20, kSetPanel);
+  gfx_.strokeRoundRect(kHomeX, kDashBodyY, kHomeW, kDashHomeBodyH, 20, kSetPanelBorder, 1);
 
   if (home_.rows.empty()) {
-    const int y = kDashBodyY + 170;
+    const int y = kDashBodyY + 220;
     auto centered = [&](const std::string &value, int top, int size, Color color, bool bold) {
       gfx_.drawTextSize(value, kHomeX + (kHomeW - gfx_.textWidthSize(value, size, bold)) / 2, top, size, color, bold);
     };
@@ -428,7 +414,6 @@ void App::renderHome() {
     gfx_.drawIcon("heart", kHomeX + kHomeW / 2 - 12, y + 14, 24, kSetAccent);
     centered(tr("Your favorites show up here"), y + 70, 20, kSetText, true);
     centered(tr("Press Y on a channel, movie or series to add it."), y + 102, 15, kSetMuted, false);
-    renderInfoStrip(nullptr, nullptr, "", "");
     return;
   }
 
@@ -496,26 +481,6 @@ void App::renderHome() {
     }
   }
   gfx_.clearClip();
-
-  const MediaNode *node = selectedHomeNode();
-  const Channel channel = node ? channelFromNode(*node) : Channel{};
-  renderInfoStrip(node ? &channel : nullptr, nullptr, "", "");
-}
-
-std::vector<std::pair<std::string, std::string>> App::homeHints() const {
-  const MediaNode *node = selectedHomeNode();
-  std::vector<std::pair<std::string, std::string>> hints = {
-    {"A", node && !isSeriesFolder(*node) ? tr("Watch") : tr("Open")}
-  };
-  if (node) {
-    const HomeRow *row = selectedHomeRow();
-    const bool favorite = row->favorite[static_cast<std::size_t>(home_.tile[static_cast<std::size_t>(row->kind)])];
-    hints.push_back({"Y", favorite ? tr("Remove favorite") : tr("Favorite")});
-  }
-  hints.push_back({"LRS", tr("Skip 10")});
-  hints.push_back({"+", tr("Settings")});
-  hints.push_back({"B", tr("Back")});
-  return hints;
 }
 
 } // namespace nstv

@@ -19,6 +19,7 @@ const Color kSetSelectedBorder = rgb(30, 95, 148);
 // Dashboard columns
 constexpr int kDashBodyY = 84;
 constexpr int kDashBodyH = 476;
+constexpr int kDashHomeBodyH = 616;  // the Home has no info strip or button hints below
 constexpr int kDashRailX = 40;
 constexpr int kDashRailW = 228;
 constexpr int kDashCatX = 284;

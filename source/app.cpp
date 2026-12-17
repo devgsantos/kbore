@@ -1924,7 +1924,8 @@ void App::handleDashboardTouchTap(int x, int y) {
 }
 
 void App::handleDashboardTouchDrag(int x, int y) {
-  if (touchStartY_ < kDashBodyY || touchStartY_ >= kDashBodyY + kDashBodyH) {
+  const int bodyH = selectedTypeIsHome() ? kDashHomeBodyH : kDashBodyH;
+  if (touchStartY_ < kDashBodyY || touchStartY_ >= kDashBodyY + bodyH) {
     return;
   }
 
@@ -6989,8 +6990,9 @@ void App::renderDashboardGraphic() {
   }
 
   auto drawPanel = [&](int x, int w) {
-    gfx_.fillRoundRect(x, kDashBodyY, w, kDashBodyH, 20, kSetPanel);
-    gfx_.strokeRoundRect(x, kDashBodyY, w, kDashBodyH, 20, kSetPanelBorder, 1);
+    const int h = selectedTypeIsHome() ? kDashHomeBodyH : kDashBodyH;
+    gfx_.fillRoundRect(x, kDashBodyY, w, h, 20, kSetPanel);
+    gfx_.strokeRoundRect(x, kDashBodyY, w, h, 20, kSetPanelBorder, 1);
   };
 
   gfx_.fillRect(0, 0, Graphics::Width, Graphics::Height, rgb(6, 10, 20));
@@ -7047,10 +7049,6 @@ void App::renderDashboardGraphic() {
 
   if (selectedTypeIsHome()) {
     renderHome();
-    std::vector<std::pair<std::string, std::string>> hints = {{"A", tr("Open")}, {"+", tr("Settings")}};
-    if (state_.focus == FocusColumn::Home) hints = homeHints();
-    if (state_.focus == FocusColumn::Playlist) hints.front().second = tr("Switch playlist");
-    renderFooterHints(hints, "", kDashFooterY);
     if (state_.loading) {
       renderLoadingOverlay(state_.loadingMessage.empty() ? tr("Loading") : state_.loadingMessage);
     }
